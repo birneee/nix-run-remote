@@ -13,6 +13,7 @@ struct Cli {
 }
 
 fn run_bin_path_from_nix_store(path: &Path) -> PathBuf {
+    // todo evaluate run metadata
     let file_name = path.file_name().unwrap();
     let re = Regex::new(r"^(?P<digest>[a-z0-9]{32})-(?P<name>[^-]+)(-(?P<version>[^-]+))?$").unwrap();
     let package_name = re.captures(file_name.to_str().unwrap()).unwrap().get(2).unwrap().as_str();
