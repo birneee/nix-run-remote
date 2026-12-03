@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <title>nix-run-remote</title>
+  <style>.ink{stroke:#1e2433}@media (prefers-color-scheme:dark){.ink{stroke:#e6ebf5}}</style>
+  <g transform="translate(0 -21)" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path class="ink" d="M34 172V112A30 30 0 0 1 94 112V172M126 172V112A30 30 0 0 1 156 82M186 172V112A30 30 0 0 1 216 82" stroke-width="24"/>
+    <path d="M40 212H206M190 196L208 212L190 228" stroke="#5277C3" stroke-width="14"/>
+  </g>
+</svg>

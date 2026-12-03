@@ -1,0 +1,62 @@
+name: CI
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    strategy:
+      matrix:
+        runner: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: cachix/install-nix-action@v31
+      - run: nix develop --command cargo fmt --check
+      - run: nix develop --command sh -c 'git ls-files "*.nix" | xargs nixfmt --check'
+      - run: nix develop --command cargo clippy --all-targets -- -D warnings
+      - run: nix develop --command cargo test
+      - run: nix build --print-build-logs
+      - run: nix build --print-build-logs --no-link ./examples/*/
+      - run: cp result/bin/nrr "nrr-$(uname -m)-linux"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nrr-${{ matrix.runner }}
+          path: nrr-*-linux
+
+  vm-test:
+    strategy:
+      matrix:
+        client: [nixos, alpine]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: system-features = nixos-test benchmark big-parallel kvm
+      - run: nix build --print-build-logs .#checks.x86_64-linux.${{ matrix.client }}-client
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [check, vm-test]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - run: gh release create "$GITHUB_REF_NAME" nrr-*-linux --repo "$GITHUB_REPOSITORY" --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}

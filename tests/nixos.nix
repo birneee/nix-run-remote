@@ -1,0 +1,213 @@
+# VM test: nrr from a NixOS or Alpine client to NixOS and Alpine hosts over ssh;
+# NixOS has a Nix daemon, trusting alice and not bob on the host; Alpine has no Nix
+{
+  pkgs,
+  nix-run-remote,
+  # "nixos" or "alpine"
+  client,
+}:
+let
+  inherit (import "${pkgs.path}/nixos/tests/ssh-keys.nix" pkgs) snakeOilPrivateKey snakeOilPublicKey;
+  alpine = import ./alpine.nix {
+    inherit pkgs;
+    authorizedKey = snakeOilPublicKey;
+  };
+  # an Alpine root filesystem in `directory`; the Nix store drops write and sticky bits
+  installAlpine = directory: ''
+    rm -rf ${directory}
+    cp -a ${alpine} ${directory}
+    chmod -R u+w ${directory}
+    chmod 1777 ${directory}/tmp
+  '';
+in
+pkgs.testers.runNixOSTest {
+  name = "nix-run-remote-${client}-client";
+  globalTimeout = 1800;
+
+  nodes = {
+    client =
+      { config, ... }:
+      {
+        environment.systemPackages = [ nix-run-remote ];
+        # no network in the VM: the installables evaluate to these preloaded store paths
+        virtualisation.additionalPaths = [
+          pkgs.path
+          pkgs.hello
+          pkgs.bash
+        ];
+        virtualisation.memorySize = 3072;
+        # the Alpine client gets a copy of nixpkgs and its own store
+        virtualisation.diskSize = 8192;
+        nix.settings.substituters = pkgs.lib.mkForce [ ];
+        programs.ssh.extraConfig = ''
+          # fail instead of waiting for a password on the console
+          BatchMode yes
+          StrictHostKeyChecking no
+          UserKnownHostsFile /dev/null
+        '';
+
+        # an Alpine client without Nix in /var/lib/alpine-client, run with systemd-nspawn per command
+        systemd.services.alpine-client = pkgs.lib.mkIf (client == "alpine") {
+          wantedBy = [ "multi-user.target" ];
+          path = [ config.nix.package ];
+          serviceConfig = {
+            Type = "oneshot";
+            RemainAfterExit = true;
+          };
+          script = ''
+            ${installAlpine "/var/lib/alpine-client"}
+            home=/var/lib/alpine-client/home/alice
+            install -D -m 555 ${nix-run-remote}/bin/nrr /var/lib/alpine-client/usr/local/bin/nrr
+            install -D -m 600 ${snakeOilPrivateKey} $home/.ssh/id_ecdsa
+            printf 'BatchMode yes\nStrictHostKeyChecking no\nUserKnownHostsFile /dev/null\n' > $home/.ssh/config
+            echo input > $home/input
+            # a plain directory: nix reads `path:/nix/store/…` flakes from the file system, not the own store
+            cp -r ${pkgs.path} $home/nixpkgs
+            chmod -R u+w $home/nixpkgs
+            # no network: the outputs to run, in the store nix uses without /nix
+            nix --extra-experimental-features nix-command copy --no-check-sigs \
+              --to "local?root=$home/.local/share/nix/root" \
+              ${pkgs.hello} ${pkgs.bash}
+            chown -R 1000:1000 $home
+          '';
+        };
+      };
+
+    host = {
+      virtualisation.diskSize = 4096;
+      virtualisation.memorySize = 1536;
+      nix.settings = {
+        substituters = pkgs.lib.mkForce [ ];
+        trusted-users = [ "alice" ];
+      };
+      services.openssh.enable = true;
+      users.users = {
+        alice = {
+          isNormalUser = true;
+          openssh.authorizedKeys.keys = [ snakeOilPublicKey ];
+        };
+        bob = {
+          isNormalUser = true;
+          openssh.authorizedKeys.keys = [ snakeOilPublicKey ];
+        };
+      };
+
+      # an Alpine host without Nix in a container, its sshd on port 2222 of the host network
+      networking.firewall.allowedTCPPorts = [ 2222 ];
+      systemd.services.alpine = {
+        wantedBy = [ "multi-user.target" ];
+        path = [ pkgs.openssh ];
+        preStart = ''
+          ${installAlpine "/var/lib/alpine"}
+          chown -R 1000:1000 /var/lib/alpine/home/alice
+          ssh-keygen -A -f /var/lib/alpine
+        '';
+        script = "exec systemd-nspawn --quiet --keep-unit --register=no -D /var/lib/alpine --as-pid2 /usr/sbin/sshd -D -e";
+        serviceConfig = {
+          Delegate = true;
+          KillMode = "mixed";
+        };
+      };
+    };
+  };
+
+  testScript = ''
+    import shlex
+
+    timeout = 600
+
+    client_name = "${client}"
+    clients = {
+        "nixos": {"flake": "path:${pkgs.path}", "input": "/tmp/input"},
+        "alpine": {"flake": "path:/home/alice/nixpkgs", "input": "/home/alice/input"},
+    }
+    # address, the user's home as seen from the host VM and by the user, whether the daemon is usable
+    hosts = {
+        "nixos-trusted": {"address": "alice@host", "home": "/home/alice", "user_home": "/home/alice", "daemon": True},
+        "nixos": {"address": "bob@host", "home": "/home/bob", "user_home": "/home/bob", "daemon": False},
+        "alpine": {
+            "address": "alice@host:2222",
+            "home": "/var/lib/alpine/home/alice",
+            "user_home": "/home/alice",
+            "daemon": False,
+        },
+    }
+
+    # with a timeout, the driver runs commands in a background process group,
+    # where reading stdin from the console stops nrr (SIGTTIN)
+    def nrr(host, installable, args="", stdin="/dev/null"):
+        command = f"nrr {hosts[host]['address']} {clients[client_name]['flake']}#{installable} {args} < {stdin}"
+        if client_name == "alpine":
+            # nspawn's --user cannot resolve users in Alpine; `su -l` resets PATH, which lacks /usr/local/bin
+            command = (
+                "systemd-nspawn --quiet --register=no --console=pipe -D /var/lib/alpine-client --bind-ro=/etc/hosts "
+                f"/bin/su -l alice -c {shlex.quote('/usr/local/bin/' + command)} < /dev/null"
+            )
+        return command
+
+    # echoes a line of stdin and its argument, prints the mounts on /nix/store, exits with 3;
+    # `cat` checks that host tools stay usable
+    program = (
+        'read -r line; echo "$line"; echo "$1"; '
+        'while read -r mount; do if [[ $mount == *" /nix/store "* ]]; then echo "$mount"; fi; '
+        "done < /proc/self/mountinfo; cat /dev/null; exit 3"
+    )
+
+    start_all()
+    host.wait_for_open_port(22)
+    host.wait_for_open_port(2222)
+    client.wait_for_unit("multi-user.target")
+    client.succeed("install -D -m 600 ${snakeOilPrivateKey} /root/.ssh/id_ecdsa")
+    client.succeed("echo input > /tmp/input")
+
+    with subtest("the Alpine host and client have no Nix"):
+        client.succeed("ssh -p 2222 alice@host 'test ! -e /nix && grep -q Alpine /etc/os-release'")
+        client.succeed("test ! -e /var/lib/alpine-client/nix")
+
+    for host_name, host_info in hosts.items():
+        root = f"{host_info['home']}/.local/share/nix/root"
+        gc_root = f"{host_info['home']}/.local/share/nix-run-remote/nix"
+        store = "/nix" if host_info["daemon"] else f"{root}/nix"
+        name = f"{client_name} -> {host_name}"
+
+        with subtest(f"{name}: runs a package"):
+            assert client.succeed(nrr(host_name, "hello"), timeout=timeout) == "Hello, world!\n"
+            host.succeed(f"ls {store}/store | grep -- -hello-")
+            host.succeed(f"readlink {gc_root} | grep -- -nix-static-")
+            host.succeed(f"test -x {root}$(readlink {gc_root})/bin/nix-store")
+
+        with subtest(f"{name}: forwards arguments, stdin and the exit status, provides the store at /nix/store"):
+            status, output = client.execute(
+                nrr(host_name, "bash", f"-- -c {shlex.quote(program)} bash argument", clients[client_name]["input"]),
+                timeout=timeout,
+            )
+            assert status == 3, f"exit status {status}"
+            lines = output.splitlines()
+            assert lines[:2] == ["input", "argument"], f"output {output!r}"
+            visible = lines[-1]
+            own_store = f"{host_info['user_home']}/.local/share/nix/root/nix/store"
+            if host_info["daemon"]:
+                # the daemon's store is the real one, nothing is mounted
+                assert own_store not in visible, visible
+            elif host_name == "nixos":
+                # nix's chroot helper overlays the host's store first
+                assert " overlay " in visible and f"lowerdir=/nix/store:{own_store}" in visible, visible
+            else:
+                # bind mounted in a chroot; the source is relative to the disk, which holds the container
+                assert f"{own_store} /nix/store " in visible and " overlay " not in visible, visible
+
+        with subtest(f"{name}: prepares without running, transfers nothing the second time"):
+            link = f"{host_info['user_home']}/hello"
+            output = client.succeed(f"{nrr(host_name, 'hello', f'--no-exec -o {link}')} 2>/tmp/stderr", timeout=timeout)
+            assert output == "", f"output {output!r}"
+            client.fail("grep 'copying path' /tmp/stderr")
+            host.succeed(f"readlink {host_info['home']}/hello | grep -- -hello-")
+            host.succeed(f"readlink {store}/var/nix/gcroots/auto/* | grep -x {link}")
+
+    if client_name == "alpine":
+        with subtest("the Alpine client used the embedded nix in its own store"):
+            data = "/var/lib/alpine-client/home/alice/.local/share"
+            client.succeed(f"readlink {data}/nix-run-remote/nix | grep -- -nix-static-")
+            client.succeed(f"test -x {data}/nix/root$(readlink {data}/nix-run-remote/nix)/bin/nix")
+  '';
+}
