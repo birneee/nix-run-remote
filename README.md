@@ -8,10 +8,15 @@ Run your favorite tools everywhere ❄️
 No Nix installation, root or trusted user needed on either side; the host needs ssh and unprivileged user namespaces.
 
 ```console
-$ nrr alice@server nixpkgs#neovim -- notes.txt
+$ nrr alice@server nixpkgs#pfetch                   # OS, kernel, uptime and memory of the host
+$ nrr alice@server nixpkgs#htop                     # interactive
+$ nrr alice@server nixpkgs#neovim -- notes.txt      # with arguments
+$ nrr alice@server ./experiment -- --runs 10        # a flake in a local directory
 ```
 
 ## Examples
+
+Flakes to start from:
 
 - [where](examples/where): shows where it runs
 - [neovim-with-config](examples/neovim-with-config): your editor with its configuration
