@@ -1,5 +1,5 @@
 use std::env;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::io::{IoSliceMut, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
@@ -21,7 +21,8 @@ use crate::{SOCKET, exit_code};
 
 // TODO killed by a signal (ssh connection lost), the socket directory stays
 /// Runs `command` and exits with its status; meanwhile runs the programs its forwarders ask for
-pub fn serve(command: &[OsString]) -> Result<ExitCode> {
+pub fn serve(store: &OsStr, command: &[OsString]) -> Result<ExitCode> {
+    let own_store = store.to_owned();
     // mode 700: the socket is ours alone
     let directory = mkdtemp(&env::temp_dir().join("nrr-host-setuid.XXXXXX"))?;
     let socket = directory.join("socket");
@@ -29,8 +30,9 @@ pub fn serve(command: &[OsString]) -> Result<ExitCode> {
     thread::spawn(move || {
         for forwarder in listener.incoming() {
             let Ok(forwarder) = forwarder else { continue };
+            let own_store = own_store.clone();
             thread::spawn(move || {
-                if let Err(error) = run_forwarded(forwarder) {
+                if let Err(error) = run_forwarded(forwarder, own_store) {
                     eprintln!("nrr-host-setuid: {error:#}");
                 }
             });
@@ -60,14 +62,17 @@ fn leave_terminal_signals_to_the_command() -> Result<()> {
     Ok(())
 }
 
-fn run_forwarded(mut forwarder: UnixStream) -> Result<()> {
+fn run_forwarded(mut forwarder: UnixStream, own_store: OsString) -> Result<()> {
     let peer = getsockopt(&forwarder, PeerCredentials)?;
     ensure!(
         peer.uid() == getuid().as_raw(),
         "rejected a connection of user {}",
         peer.uid()
     );
-    let (request, [stdin, stdout, stderr]) = receive(&mut forwarder)?;
+    let (mut request, [stdin, stdout, stderr]) = receive(&mut forwarder)?;
+    // outside of the namespace, Nix's variable tells programs like ephx where the store is; inside, `nix`
+    // would try to enter it again
+    request.set_default("NIX_REMOTE", own_store);
     let mut command = request.command();
     let mut forwarder_stderr = File::from(stderr.try_clone()?);
     command.stdin(stdin).stdout(stdout).stderr(stderr);

@@ -69,6 +69,13 @@ impl Request {
         })
     }
 
+    /// sets `name` in the environment unless it is there
+    pub fn set_default(&mut self, name: &str, value: OsString) {
+        if !self.environment.iter().any(|(known, _)| known == name) {
+            self.environment.push((name.into(), value));
+        }
+    }
+
     pub fn command(&self) -> Command {
         let mut command = Command::new(&self.program);
         if let Some((name, arguments)) = self.arguments.split_first() {
@@ -107,6 +114,19 @@ mod tests {
         ] {
             assert_eq!(Request::decode(&request.encode()).unwrap(), request);
         }
+    }
+
+    #[test]
+    fn keeps_a_variable_set_by_the_user() {
+        let mut unset = request(&[], &[("PATH", "/bin")]);
+        unset.set_default("NIX_REMOTE", "local?root=/r".into());
+        assert_eq!(
+            unset,
+            request(&[], &[("PATH", "/bin"), ("NIX_REMOTE", "local?root=/r")])
+        );
+        let mut set = request(&[], &[("NIX_REMOTE", "daemon")]);
+        set.set_default("NIX_REMOTE", "local?root=/r".into());
+        assert_eq!(set, request(&[], &[("NIX_REMOTE", "daemon")]));
     }
 
     #[test]

@@ -2,8 +2,8 @@
 //! - `setup <command>...`: mounts this executable over the setuid programs in a user namespace, then runs
 //!   the command, `nix shell`
 //! - forwarder, started as one of those programs: has the server run the real one
-//! - `serve <command>...`: runs the command, the setup, and outside of its user namespace the programs its
-//!   forwarders ask for
+//! - `serve <store> <command>...`: runs the command, the setup, and outside of its user namespace the
+//!   programs its forwarders ask for, with `NIX_REMOTE` set to the store URL
 //! - `enter <store root> <command>...`, run by sudo: runs the command with the own store at `/nix/store`
 
 mod forwarder;
@@ -43,14 +43,18 @@ fn run() -> Result<ExitCode> {
     }
     let arguments: Vec<OsString> = env::args_os().skip(1).collect();
     match arguments.split_first() {
-        Some((role, command)) if role == "serve" && !command.is_empty() => server::serve(command),
+        Some((role, [store, command @ ..])) if role == "serve" && !command.is_empty() => {
+            server::serve(store, command)
+        }
         Some((role, command)) if role == "setup" && !command.is_empty() => {
             setup::setup(&executable, command)
         }
         Some((role, [store_root, command @ ..])) if role == "enter" && !command.is_empty() => {
             sudo::enter(store_root, command)
         }
-        _ => bail!("usage: nrr-host-setuid serve|setup|enter <command>..."),
+        _ => {
+            bail!("usage: nrr-host-setuid serve <store>|setup|enter <store root> <command>...")
+        }
     }
 }
 

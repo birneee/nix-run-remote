@@ -12,13 +12,18 @@ let
     inherit pkgs;
     authorizedKey = snakeOilPublicKey;
   };
-  # prints the effective user id; installed setuid root in the Alpine host
+  # prints the effective user id and NIX_REMOTE; installed setuid root in the Alpine host
   effectiveUser = pkgs.pkgsStatic.runCommandCC "effective-user" { } ''
     mkdir -p $out/bin
     $CC -static -x c -o $out/bin/effective-user - <<'EOF'
     #include <stdio.h>
+    #include <stdlib.h>
     #include <unistd.h>
-    int main(void) { printf("%d\n", (int)geteuid()); return 0; }
+    int main(void) {
+      const char *store = getenv("NIX_REMOTE");
+      printf("%d %s\n", (int)geteuid(), store ? store : "-");
+      return 0;
+    }
     EOF
   '';
   # an Alpine root filesystem in `directory`; the Nix store drops write and sticky bits
@@ -249,8 +254,11 @@ pkgs.testers.runNixOSTest {
 
     with subtest(f"{client_name} -> alpine: --host-setuid runs a setuid program outside of the user namespace"):
         effective_user = "-- -c /usr/local/bin/effective-user"
-        assert client.succeed(nrr("alpine", "bash", effective_user), timeout=timeout) == "1000\n"
-        assert client.succeed(nrr("alpine", "bash", f"--host-setuid {effective_user}"), timeout=timeout) == "0\n"
+        assert client.succeed(nrr("alpine", "bash", effective_user), timeout=timeout) == "1000 -\n"
+        # outside of the namespace, NIX_REMOTE names the own store
+        own_store = "local?root=/home/alice/.local/share/nix/root"
+        output = client.succeed(nrr("alpine", "bash", f"--host-setuid {effective_user}"), timeout=timeout)
+        assert output == f"0 {own_store}\n", f"output {output!r}"
 
     with subtest(f"{client_name} -> alpine: the helper of --sudo-store mounts the store without /nix"):
         data = "/home/alice/.local/share"

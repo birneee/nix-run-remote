@@ -76,7 +76,8 @@ With `--sudo-store`, a `sudo` call does one of three things:
 
 The command itself comes from the `PATH` of the caller; what it starts is found with sudo's `PATH`.
 
-Forwarded programs get the arguments, environment, working directory, stdin, stdout and stderr. A program
+Forwarded programs get the arguments, environment, working directory, stdin, stdout and stderr, and
+`NIX_REMOTE` naming the own store unless it is set, which tools like ephx use to show the store. A program
 started without the environment (`env -i sudo`) is not forwarded, and killing a forwarded `sudo`
 (`timeout 5 sudo …`) does not stop what it runs.
 

@@ -84,7 +84,8 @@ flowchart LR
 - **The server** runs the program in the forwarder's process group with its stdin, stdout and stderr, so
   `sudo` prompts on the session's terminal. It accepts only connections of its own user.
 - Forwarded programs do not see the store: mounting it needs a user namespace or root, and a setuid program
-  only has its rights once it runs.
+  only has its rights once it runs. They get `NIX_REMOTE` set to nrr's store URL instead, so a program like
+  ephx can mount it itself; only they, as inside the namespace `nix` would try to enter the store again.
 - **`--sudo-store`**: sudo hands its rights to a command, so the forwarder puts the helper in front of it:
   `sudo <options> <helper> enter <store root> <command>`. As root, the helper mounts the store as `nix shell`
   does, in a mount namespace without a user namespace. Not `sudo nix shell`: as root it also enters a user

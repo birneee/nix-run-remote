@@ -86,7 +86,7 @@ impl HostNix {
         let Some(helper) = setuid_helper else {
             return shell;
         };
-        let mut around = vec![&helper.path, "serve", &helper.path, "setup"];
+        let mut around = vec![&helper.path, "serve", &self.store, &helper.path, "setup"];
         if helper.sudo_store {
             around.extend(["--sudo-store", &self.layout.store_root]);
         }
@@ -188,13 +188,19 @@ mod tests {
                 path: "/data/a helper".to_owned(),
                 sudo_store,
             };
-            host_nix("local").shell_command("/nix/store/x-sh", "sh", &[], Some(&helper))
+            host_nix(&format!("local?root={ROOT}")).shell_command(
+                "/nix/store/x-sh",
+                "sh",
+                &[],
+                Some(&helper),
+            )
         };
+        // the server gets the store as nix does, for `NIX_REMOTE`
         let expected = |setup: &str| {
             format!(
-                "'/data/a helper' serve '/data/a helper' {setup} \
+                "'/data/a helper' serve 'local?root={ROOT}' '/data/a helper' {setup} \
                  {ROOT}{NIX_PACKAGE}/bin/nix --extra-experimental-features nix-command \
-                 --option substituters '' --store local \
+                 --option substituters '' --store 'local?root={ROOT}' \
                  shell /nix/store/x-sh --command sh"
             )
         };
