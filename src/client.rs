@@ -42,12 +42,18 @@ pub fn run(args: &Args) -> Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
 
+    let setuid_helper = if args.host_setuid {
+        host_nix.install_setuid_helper(&ssh, args.sudo_store)?
+    } else {
+        None
+    };
     // TODO forward Ctrl-C as SIGINT to the program if stdin is not a terminal (no `ssh -t`)
     let status = ssh
         .interactive_command(&host_nix.shell_command(
             &program.store_path,
             &program.path,
             &args.args,
+            setuid_helper.as_ref(),
         ))
         .status()?;
     info!("program exited with {status}");

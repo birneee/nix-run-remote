@@ -12,6 +12,15 @@ let
     inherit pkgs;
     authorizedKey = snakeOilPublicKey;
   };
+  # prints the effective user id; installed setuid root in the Alpine host
+  effectiveUser = pkgs.pkgsStatic.runCommandCC "effective-user" { } ''
+    mkdir -p $out/bin
+    $CC -static -x c -o $out/bin/effective-user - <<'EOF'
+    #include <stdio.h>
+    #include <unistd.h>
+    int main(void) { printf("%d\n", (int)geteuid()); return 0; }
+    EOF
+  '';
   # an Alpine root filesystem in `directory`; the Nix store drops write and sticky bits
   installAlpine = directory: ''
     rm -rf ${directory}
@@ -81,6 +90,17 @@ pkgs.testers.runNixOSTest {
         trusted-users = [ "alice" ];
       };
       services.openssh.enable = true;
+      security.sudo.extraRules = [
+        {
+          users = [ "bob" ];
+          commands = [
+            {
+              command = "ALL";
+              options = [ "NOPASSWD" ];
+            }
+          ];
+        }
+      ];
       users.users = {
         alice = {
           isNormalUser = true;
@@ -100,6 +120,7 @@ pkgs.testers.runNixOSTest {
         preStart = ''
           ${installAlpine "/var/lib/alpine"}
           chown -R 1000:1000 /var/lib/alpine/home/alice
+          install -D -m 4755 ${effectiveUser}/bin/effective-user /var/lib/alpine/usr/local/bin/effective-user
           ssh-keygen -A -f /var/lib/alpine
         '';
         script = "exec systemd-nspawn --quiet --keep-unit --register=no -D /var/lib/alpine --as-pid2 /usr/sbin/sshd -D -e";
@@ -203,6 +224,42 @@ pkgs.testers.runNixOSTest {
             client.fail("grep 'copying path' /tmp/stderr")
             host.succeed(f"readlink {host_info['home']}/hello | grep -- -hello-")
             host.succeed(f"readlink {store}/var/nix/gcroots/auto/* | grep -x {link}")
+
+    # own stores are mounted in a user namespace, where setuid programs lose their rights
+    with subtest(f"{client_name} -> nixos: --host-setuid runs sudo outside of the user namespace"):
+        sudo_program = shlex.quote('sudo id -u && /run/wrappers/bin/sudo cat && sudo sh -c "exit 4"')
+        status, output = client.execute(
+            nrr("nixos", "bash", f"--host-setuid -- -c {sudo_program}", clients[client_name]["input"]),
+            timeout=timeout,
+        )
+        assert (status, output) == (4, "0\ninput\n"), f"exit status {status}, output {output!r}"
+
+    with subtest(f"{client_name} -> nixos: --sudo-store runs sudo's command as root in the store"):
+        # the embedded nix is in bob's store only; the whole uid range shows there is no user namespace
+        in_store = shlex.quote("sudo -nu root bash -c 'cat /proc/self/uid_map; ls /nix/store | grep -c nix-static'")
+        output = client.succeed(
+            nrr("nixos", "bash", f"--host-setuid --sudo-store -- -c {in_store}"), timeout=timeout
+        )
+        assert output.split() == ["0", "0", "4294967295", "1"], f"output {output!r}"
+        # only root can mount the store
+        status, output = client.execute(
+            nrr("nixos", "bash", "--host-setuid --sudo-store -- -c 'sudo -nu nobody id -u'"), timeout=timeout
+        )
+        assert (status, output) == (126, ""), f"exit status {status}, output {output!r}"
+
+    with subtest(f"{client_name} -> alpine: --host-setuid runs a setuid program outside of the user namespace"):
+        effective_user = "-- -c /usr/local/bin/effective-user"
+        assert client.succeed(nrr("alpine", "bash", effective_user), timeout=timeout) == "1000\n"
+        assert client.succeed(nrr("alpine", "bash", f"--host-setuid {effective_user}"), timeout=timeout) == "0\n"
+
+    with subtest(f"{client_name} -> alpine: the helper of --sudo-store mounts the store without /nix"):
+        data = "/home/alice/.local/share"
+        list_store = "/bin/sh -c '/bin/ls /nix/store | /bin/grep -c nix-static'"
+        enter = f"{data}/nix-run-remote/*-nrr-host-setuid-* enter {data}/nix/root {list_store}"
+        # as root in the container, whose sshd is the newest match; twice, as the directory to chroot into is reused
+        in_alpine = f"nsenter --all --target $(pgrep -n -f '/usr/sbin/[s]shd -D -e') /bin/sh -c {shlex.quote(enter)}"
+        for _ in range(2):
+            assert host.succeed(in_alpine) == "1\n"
 
     if client_name == "alpine":
         with subtest("the Alpine client used the embedded nix in its own store"):

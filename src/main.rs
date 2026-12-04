@@ -1,6 +1,7 @@
 mod args;
 mod client;
 mod host;
+mod host_setuid;
 mod nix;
 mod resolve;
 mod ssh;

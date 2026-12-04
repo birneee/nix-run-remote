@@ -58,6 +58,40 @@ flowchart LR
     store -->|own, no /nix| bind["bind mount of the own store, in a chroot"]
 ```
 
+## Setuid programs
+
+In a user namespace the kernel ignores setuid and setgid bits and file capabilities of files whose owner is
+not mapped, and an unprivileged user can only map their own id. So `sudo` cannot work inside; it has to run
+outside, as `flatpak-spawn --host` does it. `--host-setuid` is opt-in, with an embedded helper
+([host-setuid/](../host-setuid)) in several roles:
+
+```mermaid
+flowchart LR
+    server["server"] --> setup
+    subgraph outer [user namespace of the setup]
+        setup["setup: bind mounts"] --> shell
+        subgraph namespace [user namespace of nix shell]
+            shell["nix shell"] --> program
+            program --> forwarder["forwarder, mounted over sudo, …"]
+        end
+    end
+    forwarder -->|"Unix socket, SCM_RIGHTS"| server
+    server --> real["the real sudo, outside"]
+```
+
+- **Setup** runs around `nix shell`, in an own user namespace: the one of `nix shell` leaves no capabilities
+  to mount, and in its chroot (hosts without `/nix`) the kernel refuses to create a user namespace.
+- **The server** runs the program in the forwarder's process group with its stdin, stdout and stderr, so
+  `sudo` prompts on the session's terminal. It accepts only connections of its own user.
+- Forwarded programs do not see the store: mounting it needs a user namespace or root, and a setuid program
+  only has its rights once it runs.
+- **`--sudo-store`**: sudo hands its rights to a command, so the forwarder puts the helper in front of it:
+  `sudo <options> <helper> enter <store root> <command>`. As root, the helper mounts the store as `nix shell`
+  does, in a mount namespace without a user namespace. Not `sudo nix shell`: as root it also enters a user
+  namespace, and takes over the store directory where a `nixbld` group exists.
+  The forwarder knows all of sudo's options and fails for a call it cannot give the store (another user or
+  group, a shell without command, an unknown option) instead of running it without.
+
 ## Roadmap
 
 - Build on the host (`--build-store`, [NixOS/nix#5025](https://github.com/NixOS/nix/issues/5025)).
@@ -74,6 +108,8 @@ flowchart LR
 - **Own agent with the Nix C API**: needs a static C++ build, duplicates `nix`, and the C API cannot lock flakes
   with registries.
 - **rsync of store paths**: no store database on the host, so no validity, atomic imports or GC.
+- **`systemd-run --user` for setuid programs**, instead of the own server: needs a systemd user session,
+  gives the program a new terminal and filters the environment.
 
 ## Prior art
 

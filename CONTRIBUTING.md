@@ -13,6 +13,9 @@ git ls-files '*.nix' | xargs nixfmt
 
 `nix build` builds the static package.
 
+[host-setuid/](host-setuid) is an own crate, embedded in `nrr` as the dev shell and the package build it;
+run the cargo commands there too.
+
 ## Code
 
 ```mermaid
@@ -22,6 +25,8 @@ flowchart LR
     client --> resolve["resolve.rs + resolve.nix: installable to program, build"]
     client --> host["host.rs: store choice, commands on the host"]
     client --> ssh["ssh.rs: multiplexed ssh, host probe"]
+    host --> setuid["host_setuid.rs: installs the helper of host-setuid/"]
+    setuid --> nix
     resolve --> nix["nix.rs: embedded nix, install, local nix"]
     host --> nix
     host --> ssh
@@ -32,7 +37,8 @@ flowchart LR
 
 - `cargo test`: argument validation, host commands, installing `nix` into a store.
 - `nix flake check`: VM tests from a NixOS and an Alpine client (`checks.x86_64-linux.{nixos,alpine}-client`)
-  to NixOS and Alpine hosts; need KVM, run in parallel.
+  to NixOS and Alpine hosts; need KVM, run in parallel. They cover `--host-setuid` with `sudo` on the NixOS
+  host and with a setuid program on the Alpine host.
 
 ```mermaid
 flowchart LR

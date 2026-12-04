@@ -29,9 +29,17 @@
               ln -s nix $out/bin/nix-store
             '';
         nixRegistration = "${pkgs.closureInfo { rootPaths = [ nix ]; }}/registration";
+        # helper of `--host-setuid`, embedded in nrr; an own crate, rebuilt only when it changes
+        host-setuid = pkgs.pkgsStatic.rustPlatform.buildRustPackage {
+          pname = "nrr-host-setuid";
+          version = manifest.version;
+          cargoLock.lockFile = ./host-setuid/Cargo.lock;
+          src = pkgs.lib.cleanSource ./host-setuid;
+        };
         environment = {
           NRR_NIX = nix;
           NRR_NIX_REGISTRATION = nixRegistration;
+          NRR_HOST_SETUID_BINARY = "${host-setuid}/bin/nrr-host-setuid";
         };
         # static, to run on machines without Nix
         nix-run-remote = pkgs.pkgsStatic.rustPlatform.buildRustPackage {
@@ -44,11 +52,11 @@
           __structuredAttrs = true;
           unsafeDiscardReferences.out = true;
           postInstall = "ln -s nrr $out/bin/nix-run-remote";
-          # fails on store paths other than the embedded nix, they would be dropped dependencies;
+          # fails on store paths other than the embedded programs, they would be dropped dependencies;
           # e…e hashes are from nuke-refs and nix's help texts
           postFixup = ''
             dropped=$(grep -aoE '/nix/store/[0-9a-z]{32}-[^/[:space:]]*' $out/bin/nrr \
-              | grep -v '^/nix/store/e\{32\}-' | grep -vF ${nix} || true)
+              | grep -v '^/nix/store/e\{32\}-' | grep -vF -e ${nix} -e ${host-setuid} || true)
             if [ -n "$dropped" ]; then
               echo "store paths in nrr that are not references:" $dropped >&2
               exit 1

@@ -16,6 +16,14 @@ pub struct Args {
     #[arg(long, conflicts_with = "args")]
     pub no_exec: bool,
 
+    /// Run setuid programs like `sudo` outside of the store's user namespace; they do not see `/nix/store`
+    #[arg(long, conflicts_with = "no_exec")]
+    pub host_setuid: bool,
+
+    /// With `--host-setuid`: `sudo` runs its command as root with the store at `/nix/store`
+    #[arg(long, requires = "host_setuid")]
+    pub sudo_store: bool,
+
     /// Absolute path of a GC root on the host
     #[arg(short, long, value_parser = absolute_path)]
     pub out_link: Option<String>,
@@ -83,6 +91,14 @@ mod tests {
             error.contains("must be an absolute path on the host"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn sudo_store_requires_host_setuid_which_requires_exec() {
+        let flags = |flags: &[&str]| parse(&[&["remote", "nixpkgs#hello"], flags].concat());
+        assert!(flags(&["--host-setuid", "--sudo-store"]).is_ok());
+        assert!(flags(&["--sudo-store"]).is_err());
+        assert!(flags(&["--host-setuid", "--no-exec"]).is_err());
     }
 
     #[test]

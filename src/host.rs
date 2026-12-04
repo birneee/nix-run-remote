@@ -4,6 +4,7 @@ use anyhow::Result;
 use log::info;
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 
+use crate::host_setuid;
 use crate::nix::{Layout, quote};
 use crate::ssh::{Host, Ssh};
 
@@ -12,6 +13,13 @@ const DAEMON_INFO: &[&str] = &["store", "info", "--store", "daemon", "--json"];
 pub struct HostNix {
     layout: Layout,
     store: String,
+}
+
+/// The installed helper of `--host-setuid`
+pub struct SetuidHelper {
+    path: String,
+    /// `--sudo-store`
+    sudo_store: bool,
 }
 
 impl HostNix {
@@ -48,10 +56,42 @@ impl HostNix {
         format!("{realise} > /dev/null")
     }
 
-    pub fn shell_command(&self, store_path: &str, program: &str, args: &[String]) -> String {
+    /// Installs the helper of `--host-setuid`; not needed for the daemon's store, where nothing is mounted
+    pub fn install_setuid_helper(
+        &self,
+        ssh: &Ssh,
+        sudo_store: bool,
+    ) -> Result<Option<SetuidHelper>> {
+        if self.store == "daemon" {
+            return Ok(None);
+        }
+        Ok(Some(SetuidHelper {
+            path: host_setuid::install(&self.layout, ssh)?,
+            sudo_store,
+        }))
+    }
+
+    /// The `setuid_helper` serves and sets up around `nix shell`: in the chroot of `nix shell` it could not
+    /// create its user namespace
+    pub fn shell_command(
+        &self,
+        store_path: &str,
+        program: &str,
+        args: &[String],
+        setuid_helper: Option<&SetuidHelper>,
+    ) -> String {
         let mut arguments = vec!["shell", store_path, "--command", program];
         arguments.extend(args.iter().map(String::as_str));
-        self.command("nix", &arguments)
+        let shell = self.command("nix", &arguments);
+        let Some(helper) = setuid_helper else {
+            return shell;
+        };
+        let mut around = vec![&helper.path, "serve", &helper.path, "setup"];
+        if helper.sudo_store {
+            around.extend(["--sudo-store", &self.layout.store_root]);
+        }
+        let around = around.iter().map(|word| quote(word)).collect::<Vec<_>>();
+        format!("{} {shell}", around.join(" "))
     }
 
     fn command(&self, tool: &str, arguments: &[&str]) -> String {
@@ -130,13 +170,38 @@ mod tests {
             host_nix(&format!("local?root={ROOT}")).shell_command(
                 "/nix/store/x-hello",
                 "/nix/store/x-hello/bin/hello",
-                &["a b".to_owned()]
+                &["a b".to_owned()],
+                None
             ),
             format!(
                 "{ROOT}{NIX_PACKAGE}/bin/nix --extra-experimental-features nix-command \
                  --option substituters '' --store 'local?root={ROOT}' \
                  shell /nix/store/x-hello --command /nix/store/x-hello/bin/hello 'a b'"
             )
+        );
+    }
+
+    #[test]
+    fn builds_shell_command_with_the_setuid_helper() {
+        let command = |sudo_store| {
+            let helper = SetuidHelper {
+                path: "/data/a helper".to_owned(),
+                sudo_store,
+            };
+            host_nix("local").shell_command("/nix/store/x-sh", "sh", &[], Some(&helper))
+        };
+        let expected = |setup: &str| {
+            format!(
+                "'/data/a helper' serve '/data/a helper' {setup} \
+                 {ROOT}{NIX_PACKAGE}/bin/nix --extra-experimental-features nix-command \
+                 --option substituters '' --store local \
+                 shell /nix/store/x-sh --command sh"
+            )
+        };
+        assert_eq!(command(false), expected("setup"));
+        assert_eq!(
+            command(true),
+            expected(&format!("setup --sudo-store {ROOT}"))
         );
     }
 

@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 use std::io::Write;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 
 use anyhow::{Context, Result, bail};
 use log::{debug, info};
@@ -65,16 +65,7 @@ impl Layout {
             "installing nix ({} MB) in '{store}'",
             NIX_BINARY.len() / 1_000_000
         );
-        let mut install = shell
-            .shell(&self.install_script())
-            .stdin(Stdio::piped())
-            .spawn()?;
-        install
-            .stdin
-            .take()
-            .expect("piped stdin")
-            .write_all(NIX_BINARY)?;
-        let status = install.wait()?;
+        let status = shell.pipe(&self.install_script(), NIX_BINARY)?;
         if !status.success() {
             bail!("installing nix in '{store}' failed with {status}");
         }
@@ -119,6 +110,17 @@ pub fn quote(word: &str) -> String {
 
 pub trait Shell {
     fn shell(&self, script: &str) -> Command;
+
+    /// runs `script` with `input` as stdin
+    fn pipe(&self, script: &str, input: &[u8]) -> Result<ExitStatus> {
+        let mut process = self.shell(script).stdin(Stdio::piped()).spawn()?;
+        process
+            .stdin
+            .take()
+            .expect("piped stdin")
+            .write_all(input)?;
+        Ok(process.wait()?)
+    }
 }
 
 pub struct LocalShell;

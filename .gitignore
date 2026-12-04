@@ -1,3 +1,4 @@
 /target
+/host-setuid/target
 /.idea
 /result

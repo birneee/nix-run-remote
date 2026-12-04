@@ -46,14 +46,39 @@ On the host, the own store, if used, is mounted at `/nix/store` in a user namesp
 ## Usage
 
 ```
-nrr <[user@]host[:port]> <installable> [--no-exec] [-o <path>] [-- <args>...]
+nrr <[user@]host[:port]> <installable> [--no-exec] [-o <path>] [--host-setuid [--sudo-store]] [-- <args>...]
 ```
 
 - `<host>`: as for ssh; keys, compression etc. come from `~/.ssh/config`.
 - `--no-exec`: build and copy only.
 - `-o, --out-link <path>`: absolute path of a GC root on the host.
+- `--host-setuid`, `--sudo-store`: for `sudo` and other setuid programs, see below.
 
 `RUST_LOG=info` (or `debug`) shows what `nrr` does.
+
+### sudo
+
+The own store's user namespace takes the rights of setuid programs: `sudo` fails.
+
+- `--host-setuid`: the setuid programs in `PATH` and the system directories run outside of the namespace
+  instead, on the same terminal. There they see the host but not `/nix/store`.
+- `--sudo-store`, with it: `sudo` runs its command as root with the store at `/nix/store`, so
+  `sudo tool-of-the-flake` works. sudo then runs a helper of `nrr`, which sudoers rules for single commands
+  do not allow.
+
+With `--sudo-store`, a `sudo` call does one of three things:
+
+| `sudo` call | Result |
+|---|---|
+| a command as root: `sudo tool`, `sudo -u root tool`, `sudo -i tool` | runs with the store |
+| no command: `-v`, `-l`, `-k`, `-K`, `-e`, `-V`, `--help` | unchanged |
+| another user or group (`-u`, `-g`), a shell without command (`-i`, `-s`), unknown options | fails with status 126: only root can mount the store |
+
+The command itself comes from the `PATH` of the caller; what it starts is found with sudo's `PATH`.
+
+Forwarded programs get the arguments, environment, working directory, stdin, stdout and stderr. A program
+started without the environment (`env -i sudo`) is not forwarded, and killing a forwarded `sudo`
+(`timeout 5 sudo …`) does not stop what it runs.
 
 ## Limitations
 
