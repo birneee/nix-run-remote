@@ -4,7 +4,7 @@
 
 Run your favorite tools everywhere ❄️
 
-`nrr` runs a flake app or package on a remote Linux host, like `nix run`.
+`nrr` runs a flake app or package on a remote Linux host, like `nix run`; with `-c`, a command, like `nix shell`.
 No Nix installation, root or trusted user needed on either side; the host needs ssh and unprivileged user namespaces.
 
 ```console
@@ -12,6 +12,7 @@ $ nrr alice@server nixpkgs#pfetch                   # OS, kernel, uptime and mem
 $ nrr alice@server nixpkgs#htop                     # interactive
 $ nrr alice@server nixpkgs#neovim -- notes.txt      # with arguments
 $ nrr alice@server ./experiment -- --runs 10        # a flake in a local directory
+$ nrr alice@server nixpkgs#iperf3 nixpkgs#jq -c sh -c 'iperf3 -c peer -J | jq .end'   # a command, both on PATH
 ```
 
 ## Examples
@@ -37,7 +38,7 @@ sequenceDiagram
     nrr->>host: install nix into the own store, unless present
     nrr->>host: choose the store: the daemon's if it trusts the user, else the own store
     local->>host: nix copy, the missing paths only (nix-store --serve)
-    nrr->>host: nix shell store-path --command program args
+    nrr->>host: nix shell store-paths --command program args
     host-->>nrr: stdin, stdout, stderr and the exit status, with a terminal if stdin is one
 ```
 
@@ -47,9 +48,12 @@ On the host, the own store, if used, is mounted at `/nix/store` in a user namesp
 
 ```
 nrr <[user@]host[:port]> <installable> [--no-exec] [-o <path>] [--host-setuid [--sudo-store]] [-- <args>...]
+nrr <[user@]host[:port]> <installable>... [-o <path>] [--host-setuid [--sudo-store]] -c <command> [<args>...]
 ```
 
 - `<host>`: as for ssh; keys, compression etc. come from `~/.ssh/config`.
+- `-c, --command`: run the command, found in `PATH` with every installable's `bin` first, as `nix shell`;
+  the host's tools stay usable. Everything after it belongs to the command. `-o` takes one installable.
 - `--no-exec`: build and copy only.
 - `-o, --out-link <path>`: absolute path of a GC root on the host.
 - `--host-setuid`, `--sudo-store`: for `sudo` and other setuid programs, see below.

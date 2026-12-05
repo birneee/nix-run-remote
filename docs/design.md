@@ -11,7 +11,9 @@
 - **Same meanings as `nix`**: flags shared with `nix run` mean the same; the host is an argument as for ssh,
   not `--store`, which in Nix selects the store to build and run in. ssh options come from the ssh config.
 - **nixpkgs' static `nix` on both sides**: `nix eval`/`nix build` locally, `nix-store --serve` for copying,
-  `nix-store --realise --add-root` for roots, `nix shell` for running.
+  `nix-store --realise --add-root` for roots, `nix shell <store paths> --command` for running: the main
+  program, or with `-c` a command with every installable's program's store path on `PATH`, as `nix shell`.
+  The installables resolve as for `nix run`, apps included.
 - **`nix` embedded**: the static binary is 41 MB, `nrr` with it 44 MB; references stripped, registered with
   `nix-store --load-db`.
 - **Locally Nix's default store**: the daemon's, `/nix/store` if writable, or without `/nix` the own store.

@@ -71,17 +71,18 @@ impl HostNix {
         }))
     }
 
-    /// The `setuid_helper` serves and sets up around `nix shell`: in the chroot of `nix shell` it could not
-    /// create its user namespace
+    /// `nix shell <store paths> --command <command>`; the `setuid_helper` serves and sets up around it: in
+    /// the chroot of `nix shell` it could not create its user namespace
     pub fn shell_command(
         &self,
-        store_path: &str,
-        program: &str,
-        args: &[String],
+        store_paths: &[&str],
+        command: &[String],
         setuid_helper: Option<&SetuidHelper>,
     ) -> String {
-        let mut arguments = vec!["shell", store_path, "--command", program];
-        arguments.extend(args.iter().map(String::as_str));
+        let mut arguments = vec!["shell"];
+        arguments.extend(store_paths);
+        arguments.push("--command");
+        arguments.extend(command.iter().map(String::as_str));
         let shell = self.command("nix", &arguments);
         let Some(helper) = setuid_helper else {
             return shell;
@@ -168,15 +169,31 @@ mod tests {
     fn builds_shell_command() {
         assert_eq!(
             host_nix(&format!("local?root={ROOT}")).shell_command(
-                "/nix/store/x-hello",
-                "/nix/store/x-hello/bin/hello",
-                &["a b".to_owned()],
+                &["/nix/store/x-hello"],
+                &["/nix/store/x-hello/bin/hello".to_owned(), "a b".to_owned()],
                 None
             ),
             format!(
                 "{ROOT}{NIX_PACKAGE}/bin/nix --extra-experimental-features nix-command \
                  --option substituters '' --store 'local?root={ROOT}' \
                  shell /nix/store/x-hello --command /nix/store/x-hello/bin/hello 'a b'"
+            )
+        );
+    }
+
+    #[test]
+    fn builds_shell_command_with_several_store_paths() {
+        let command = ["sh", "-c", "hello | cowsay"].map(str::to_owned);
+        assert_eq!(
+            host_nix("daemon").shell_command(
+                &["/nix/store/x-hello", "/nix/store/y-cowsay"],
+                &command,
+                None
+            ),
+            format!(
+                "{ROOT}{NIX_PACKAGE}/bin/nix --extra-experimental-features nix-command \
+                 --option substituters '' --store daemon \
+                 shell /nix/store/x-hello /nix/store/y-cowsay --command sh -c 'hello | cowsay'"
             )
         );
     }
@@ -189,9 +206,8 @@ mod tests {
                 sudo_store,
             };
             host_nix(&format!("local?root={ROOT}")).shell_command(
-                "/nix/store/x-sh",
-                "sh",
-                &[],
+                &["/nix/store/x-sh"],
+                &["sh".to_owned()],
                 Some(&helper),
             )
         };

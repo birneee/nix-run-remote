@@ -18,22 +18,34 @@ pub fn run(args: &Args) -> Result<ExitCode> {
     check_host(&host, &args.host)?;
 
     let local = LocalNix::new()?;
-    info!("evaluating {}", args.installable);
-    let program = resolve::build(&local, &args.installable)?;
-    info!("program {}", program.path);
-    debug!("built {:?}", program.roots);
+    let programs = args
+        .installables
+        .iter()
+        .map(|installable| {
+            info!("evaluating {installable}");
+            let program = resolve::build(&local, installable)?;
+            info!("program {}", program.path);
+            debug!("built {:?}", program.roots);
+            Ok(program)
+        })
+        .collect::<Result<Vec<_>>>()?;
 
     let host_nix = HostNix::install(&ssh, &host)?;
     info!("copying to the host");
     let store_url = host_nix.store_url(&args.host);
     let mut copy = vec!["copy", "--to", &store_url];
-    copy.extend(program.roots.iter().map(String::as_str));
+    copy.extend(
+        programs
+            .iter()
+            .flat_map(|program| program.roots.iter().map(String::as_str)),
+    );
     if !local.command(&copy).status()?.success() {
         bail!("copying to '{}' failed", args.host);
     }
     // TODO a temporary root on the host until the program runs
     if let Some(link) = &args.out_link {
-        ssh.run(&host_nix.add_root_command(&program.store_path, link))?;
+        // the parser allows it for one installable only
+        ssh.run(&host_nix.add_root_command(&programs[0].store_path, link))?;
     }
     if args.no_exec {
         if args.out_link.is_none() {
@@ -48,11 +60,18 @@ pub fn run(args: &Args) -> Result<ExitCode> {
         None
     };
     // TODO forward Ctrl-C as SIGINT to the program if stdin is not a terminal (no `ssh -t`)
+    let store_paths = programs
+        .iter()
+        .map(|program| program.store_path.as_str())
+        .collect::<Vec<_>>();
+    let command = args.command.clone().unwrap_or_else(|| {
+        // the parser allows several installables only with a command
+        [vec![programs[0].path.clone()], args.args.clone()].concat()
+    });
     let status = ssh
         .interactive_command(&host_nix.shell_command(
-            &program.store_path,
-            &program.path,
-            &args.args,
+            &store_paths,
+            &command,
             setuid_helper.as_ref(),
         ))
         .status()?;

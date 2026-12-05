@@ -1,6 +1,7 @@
-use clap::Parser;
+use clap::error::ErrorKind;
+use clap::{CommandFactory, Parser};
 
-/// Run a flake app or package on a remote host, like `nix run`
+/// Run a flake app or package on a remote host, like `nix run`; with `--command`, like `nix shell`
 #[derive(Parser, Debug)]
 #[command(name = "nrr", version)]
 pub struct Args {
@@ -8,12 +9,17 @@ pub struct Args {
     #[arg(value_parser = host)]
     pub host: String,
 
-    /// Flake installable to run, e.g. `nixpkgs#hello`
-    pub installable: String,
+    /// Flake installables, e.g. `nixpkgs#hello`; several only with `--command`
+    #[arg(required = true)]
+    pub installables: Vec<String>,
+
+    /// Run this command with every installable's `bin` on `PATH`; takes the rest of the command line
+    #[arg(short, long, num_args = 1.., allow_hyphen_values = true, value_name = "CMD")]
+    pub command: Option<Vec<String>>,
 
     // TODO `--build-store`, building on the host; builds are local for now
     /// Build and copy to the host, but do not run
-    #[arg(long, conflicts_with = "args")]
+    #[arg(long, conflicts_with_all = ["args", "command"])]
     pub no_exec: bool,
 
     /// Run setuid programs like `sudo` outside of the store's user namespace; they do not see `/nix/store`
@@ -31,6 +37,32 @@ pub struct Args {
     /// Arguments for the program
     #[arg(last = true)]
     pub args: Vec<String>,
+}
+
+impl Args {
+    pub fn parse_checked() -> Self {
+        Self::try_parse_checked(std::env::args_os()).unwrap_or_else(|error| error.exit())
+    }
+
+    fn try_parse_checked<I: IntoIterator<Item = T>, T: Into<std::ffi::OsString> + Clone>(
+        arguments: I,
+    ) -> Result<Self, clap::Error> {
+        let args = Self::try_parse_from(arguments)?;
+        // only `nix shell` takes several
+        if args.installables.len() > 1 && args.command.is_none() {
+            return Err(Self::command().error(
+                ErrorKind::TooManyValues,
+                "several installables need '--command'",
+            ));
+        }
+        if args.installables.len() > 1 && args.out_link.is_some() {
+            return Err(Self::command().error(
+                ErrorKind::ArgumentConflict,
+                "'--out-link' takes one installable",
+            ));
+        }
+        Ok(args)
+    }
 }
 
 /// used as the authority of `ssh://` URLs; `#` catches a swapped installable
@@ -53,7 +85,69 @@ mod tests {
     use super::*;
 
     fn parse(arguments: &[&str]) -> Result<Args, String> {
-        Args::try_parse_from([&["nrr"], arguments].concat()).map_err(|error| error.to_string())
+        Args::try_parse_checked([&["nrr"], arguments].concat()).map_err(|error| error.to_string())
+    }
+
+    #[test]
+    fn parses_installables_and_command() {
+        let args = parse(&[
+            "remote",
+            "nixpkgs#hello",
+            "nixpkgs#cowsay",
+            "-c",
+            "sh",
+            "-c",
+            "hello | cowsay",
+        ])
+        .unwrap();
+        assert_eq!(args.installables, ["nixpkgs#hello", "nixpkgs#cowsay"]);
+        assert_eq!(args.command.unwrap(), ["sh", "-c", "hello | cowsay"]);
+    }
+
+    #[test]
+    fn leaves_options_after_the_command_to_it() {
+        let args = parse(&[
+            "remote",
+            "nixpkgs#hello",
+            "--host-setuid",
+            "--command",
+            "sh",
+            "-c",
+            "x",
+            "--no-exec",
+            "--",
+            "y",
+        ])
+        .unwrap();
+        assert!(args.host_setuid && !args.no_exec);
+        assert_eq!(
+            args.command.unwrap(),
+            ["sh", "-c", "x", "--no-exec", "--", "y"]
+        );
+    }
+
+    #[test]
+    fn takes_several_installables_only_with_a_command() {
+        let error = parse(&["remote", "nixpkgs#hello", "nixpkgs#cowsay"]).unwrap_err();
+        assert!(
+            error.contains("several installables need '--command'"),
+            "{error}"
+        );
+        let error =
+            parse(&["remote", "nixpkgs#a", "nixpkgs#b", "-o", "/r", "-c", "sh"]).unwrap_err();
+        assert!(
+            error.contains("'--out-link' takes one installable"),
+            "{error}"
+        );
+        assert!(parse(&["remote", "nixpkgs#hello", "-o", "/r", "-c", "hello"]).is_ok());
+    }
+
+    #[test]
+    fn passes_a_command_after_the_separator_to_the_program() {
+        assert!(
+            parse(&["remote", "nixpkgs#hello", "--", "x", "-c", "sh"])
+                .is_ok_and(|args| args.command.is_none())
+        );
     }
 
     #[test]
@@ -67,7 +161,7 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(args.host, "user@remote:2222");
-        assert_eq!(args.installable, "nixpkgs#hello");
+        assert_eq!(args.installables, ["nixpkgs#hello"]);
         assert_eq!(args.args, ["--greeting", "hi"]);
     }
 
@@ -102,7 +196,8 @@ mod tests {
     }
 
     #[test]
-    fn rejects_program_args_without_exec() {
+    fn rejects_program_args_or_a_command_without_exec() {
         assert!(parse(&["remote", "nixpkgs#hello", "--no-exec", "--", "-v"]).is_err());
+        assert!(parse(&["remote", "nixpkgs#hello", "--no-exec", "-c", "sh"]).is_err());
     }
 }
