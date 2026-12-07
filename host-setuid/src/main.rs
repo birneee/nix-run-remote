@@ -8,6 +8,7 @@
 
 mod forwarder;
 mod request;
+mod running;
 mod server;
 mod setup;
 mod sudo;
@@ -19,6 +20,7 @@ use std::os::unix::fs::MetadataExt;
 use std::process::{ExitCode, ExitStatus};
 
 use anyhow::{Result, bail};
+use nix::sys::signal::{SigSet, Signal};
 
 /// environment variable with the server's socket
 const SOCKET: &str = "NRR_HOST_SETUID_SOCKET";
@@ -56,6 +58,14 @@ fn run() -> Result<ExitCode> {
             bail!("usage: nrr-host-setuid serve <store>|setup|enter <store root> <command>...")
         }
     }
+}
+
+/// end a forwarded program; the forwarder relays them, the server stops all
+fn stopping_signals() -> SigSet {
+    let mut signals = SigSet::empty();
+    signals.add(Signal::SIGHUP);
+    signals.add(Signal::SIGTERM);
+    signals
 }
 
 /// as a shell reports it

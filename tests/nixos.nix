@@ -12,10 +12,17 @@ let
     inherit pkgs;
     authorizedKey = snakeOilPublicKey;
   };
-  # prints the effective user id and NIX_REMOTE; installed setuid root in the Alpine host
-  effectiveUser = pkgs.pkgsStatic.runCommandCC "effective-user" { } ''
-    mkdir -p $out/bin
-    $CC -static -x c -o $out/bin/effective-user - <<'EOF'
+  # static C programs, installed setuid root in the Alpine host
+  cProgram =
+    name: source:
+    pkgs.pkgsStatic.runCommandCC name { } ''
+      mkdir -p $out/bin
+      $CC -static -x c -o $out/bin/${name} - <<'EOF'
+      ${source}
+      EOF
+    '';
+  # prints the effective user id and NIX_REMOTE
+  effectiveUser = cProgram "effective-user" ''
     #include <stdio.h>
     #include <stdlib.h>
     #include <unistd.h>
@@ -24,7 +31,31 @@ let
       printf("%d %s\n", (int)geteuid(), store ? store : "-");
       return 0;
     }
-    EOF
+  '';
+  # like ephx: sets all its uids to root, so that its caller can't signal it, and waits for a child of
+  # the caller's user, which writes "started" to the file in the argument, and "terminated" on SIGTERM
+  stopProbe = cProgram "stop-probe" ''
+    #define _GNU_SOURCE
+    #include <fcntl.h>
+    #include <signal.h>
+    #include <sys/wait.h>
+    #include <unistd.h>
+    static int record;
+    static void terminated(int signal) { write(record, "terminated\n", 11); _exit(0); }
+    int main(int argc, char **argv) {
+      uid_t user = getuid();
+      record = open(argv[1], O_WRONLY | O_CREAT | O_TRUNC, 0644);
+      if (setresuid(0, 0, 0) != 0) return 1;
+      pid_t child = fork();
+      if (child == 0) {
+        if (setresuid(user, user, user) != 0) return 1;
+        signal(SIGTERM, terminated);
+        write(record, "started\n", 8);
+        for (;;) pause();
+      }
+      waitpid(child, NULL, 0);
+      return 0;
+    }
   '';
   # an Alpine root filesystem in `directory`; the Nix store drops write and sticky bits
   installAlpine = directory: ''
@@ -125,7 +156,7 @@ pkgs.testers.runNixOSTest {
         preStart = ''
           ${installAlpine "/var/lib/alpine"}
           chown -R 1000:1000 /var/lib/alpine/home/alice
-          install -D -m 4755 ${effectiveUser}/bin/effective-user /var/lib/alpine/usr/local/bin/effective-user
+          install -D -m 4755 -t /var/lib/alpine/usr/local/bin ${effectiveUser}/bin/effective-user ${stopProbe}/bin/stop-probe
           ssh-keygen -A -f /var/lib/alpine
         '';
         script = "exec systemd-nspawn --quiet --keep-unit --register=no -D /var/lib/alpine --as-pid2 /usr/sbin/sshd -D -e";
@@ -260,14 +291,59 @@ pkgs.testers.runNixOSTest {
         output = client.succeed(nrr("alpine", "bash", f"--host-setuid {effective_user}"), timeout=timeout)
         assert output == f"0 {own_store}\n", f"output {output!r}"
 
+    def in_alpine(command):
+        # as root in the container, whose sshd is the newest match
+        return f"nsenter --all --target $(pgrep -n -f '/usr/sbin/[s]shd -D -e') /bin/sh -c {shlex.quote(command)}"
+
+    # not in /tmp, which nspawn mounts for the container
+    probe = "/home/alice/stop-probe"
+    probe_in_host = f"/var/lib/alpine{probe}"
+    probe_command = f"/usr/local/bin/stop-probe {probe}"
+
+    def wait_until_probe_stopped():
+        host.wait_until_succeeds(f"grep -x terminated {probe_in_host}", timeout=30)
+        host.wait_until_fails("pgrep -f '/usr/local/bin/[s]top-probe'", timeout=30)
+
+    with subtest(f"{client_name} -> alpine: a forwarded program is stopped with its forwarder"):
+        # busybox's timeout execs the program, the forwarder, and signals only it
+        for signal, expected_status in [("KILL", 137), ("TERM", 0)]:
+            host.succeed(f"rm -f {probe_in_host}")
+            in_timeout = shlex.quote(f"timeout -s {signal} 2 {probe_command}")
+            status, output = client.execute(nrr("alpine", "bash", f"--host-setuid -- -c {in_timeout}"), timeout=timeout)
+            # killed, the server stops the program; SIGTERM is relayed, and the program's status returned
+            assert status == expected_status, f"SIG{signal}: exit status {status}, output {output!r}"
+            wait_until_probe_stopped()
+
+    def start_probe():
+        host.succeed(f"rm -f {probe_in_host}")
+        running = nrr("alpine", "bash", f"--host-setuid -- -c {shlex.quote(probe_command)}")
+        client.succeed(f"({running}) > /dev/null 2>&1 &")
+        host.wait_until_succeeds(f"grep -x started {probe_in_host}", timeout=timeout)
+
+    def wait_until_server_stopped():
+        wait_until_probe_stopped()
+        host.wait_until_fails(in_alpine("ls -d /tmp/nrr-host-setuid.*"), timeout=30)
+
+    serve = "'[n]rr-host-setuid-[^ ]* serve '"
+
+    with subtest(f"{client_name} -> alpine: a forwarded program is stopped with the server"):
+        start_probe()
+        host.succeed(f"pkill -TERM -f {serve}")
+        wait_until_server_stopped()
+
+    with subtest(f"{client_name} -> alpine: a forwarded program is stopped when the connection is lost"):
+        start_probe()
+        # the multiplexed client running the server; without a terminal, sshd sends no SIGHUP
+        client.succeed(f"pkill -KILL -f {serve}")
+        wait_until_server_stopped()
+
     with subtest(f"{client_name} -> alpine: the helper of --sudo-store mounts the store without /nix"):
         data = "/home/alice/.local/share"
         list_store = "/bin/sh -c '/bin/ls /nix/store | /bin/grep -c nix-static'"
         enter = f"{data}/nix-run-remote/*-nrr-host-setuid-* enter {data}/nix/root {list_store}"
-        # as root in the container, whose sshd is the newest match; twice, as the directory to chroot into is reused
-        in_alpine = f"nsenter --all --target $(pgrep -n -f '/usr/sbin/[s]shd -D -e') /bin/sh -c {shlex.quote(enter)}"
+        # twice, as the directory to chroot into is reused
         for _ in range(2):
-            assert host.succeed(in_alpine) == "1\n"
+            assert host.succeed(in_alpine(enter)) == "1\n"
 
     if client_name == "alpine":
         with subtest("the Alpine client used the embedded nix in its own store"):

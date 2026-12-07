@@ -8,4 +8,4 @@ description = "Forwards setuid programs out of the user namespace nrr runs progr
 [dependencies]
 anyhow = "1"
 libc = "0.2"
-nix = { version = "0.30", features = ["fs", "mount", "process", "sched", "signal", "socket", "uio", "user"] }
+nix = { version = "0.30", features = ["fs", "mount", "poll", "process", "sched", "signal", "socket", "uio", "user"] }

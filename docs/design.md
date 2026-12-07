@@ -82,7 +82,14 @@ flowchart LR
 - **Setup** runs around `nix shell`, in an own user namespace: the one of `nix shell` leaves no capabilities
   to mount, and in its chroot (hosts without `/nix`) the kernel refuses to create a user namespace.
 - **The server** runs the program in the forwarder's process group with its stdin, stdout and stderr, so
-  `sudo` prompts on the session's terminal. It accepts only connections of its own user.
+  `sudo` prompts on the session's terminal. It accepts only connections of its own user and session.
+  It holds the program as a pidfd and stops it if the forwarder's connection closes, the command ends, the
+  server gets `SIGHUP` or `SIGTERM`, or the server's stdout reports an error: without a terminal, sshd
+  closes the pipes on a lost connection instead of sending `SIGHUP`. The forwarder relays the two signals as
+  a byte instead of dying.
+- Signals go to the program and its descendants, found by their parents in `/proc`. A setuid program that
+  sets all its uids to root, like ephx, can't be signalled by us, but ends when its child of our user does.
+  Not the forwarder's process group: without job control, it is the server's own.
 - Forwarded programs do not see the store: mounting it needs a user namespace or root, and a setuid program
   only has its rights once it runs. They get `NIX_REMOTE` set to nrr's store URL instead, so a program like
   ephx can mount it itself; only they, as inside the namespace `nix` would try to enter the store again.
