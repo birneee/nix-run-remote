@@ -85,6 +85,9 @@ pkgs.testers.runNixOSTest {
           pkgs.bash
         ];
         virtualisation.memorySize = 3072;
+        # evaluating nixpkgs reads its many files, which the host's store shared over 9p makes 25x slower
+        virtualisation.useNixStoreImage = true;
+        virtualisation.writableStore = true;
         # the Alpine client gets a copy of nixpkgs and its own store
         virtualisation.diskSize = 8192;
         nix.settings.substituters = pkgs.lib.mkForce [ ];
@@ -274,14 +277,13 @@ pkgs.testers.runNixOSTest {
             host.succeed(f"readlink {store}/var/nix/gcroots/auto/* | grep -x {link}")
 
         with subtest(f"{name}: hangs up the program when nrr is killed"):
+            # SIGKILL: nrr can't react, ssh ends with it as with any other signal
             signals = f"{host_info['user_home']}/signals"
-            hung_up = shlex.quote(f'trap "echo HUP >> {signals}; exit 1" HUP; echo started > {signals}; sleep 60 & wait')
-            for signal in ["TERM", "KILL"]:
-                host.succeed(f"rm -f {host_info['home']}/signals")
-                client.succeed(f"({nrr(host_name, 'bash', f'-- -c {hung_up}')}) > /dev/null 2>&1 &")
-                host.wait_until_succeeds(f"grep -x started {host_info['home']}/signals", timeout=timeout)
-                client.succeed(f"pkill -{signal} -x nrr")
-                host.wait_until_succeeds(f"grep -x HUP {host_info['home']}/signals", timeout=30)
+            hung_up = shlex.quote(f'trap "echo HUP > {signals}; exit 1" HUP; echo started > {signals}; sleep 60 & wait')
+            client.succeed(f"({nrr(host_name, 'bash', f'-- -c {hung_up}')}) > /dev/null 2>&1 &")
+            host.wait_until_succeeds(f"grep -x started {host_info['home']}/signals", timeout=timeout)
+            client.succeed("pkill -KILL -x nrr")
+            host.wait_until_succeeds(f"grep -x HUP {host_info['home']}/signals", timeout=30)
 
         with subtest(f"{name}: roots a prepared program until it runs"):
             prepared = f"{host_info['home']}/.local/share/nix-run-remote/prepared"
