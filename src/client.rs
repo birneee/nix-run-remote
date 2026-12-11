@@ -1,11 +1,11 @@
 use std::process::ExitCode;
 
 use anyhow::{Result, bail};
-use log::{debug, info, warn};
+use log::{debug, info};
 
 use crate::args::Args;
 use crate::host::HostNix;
-use crate::nix::{LocalNix, quote};
+use crate::nix::LocalNix;
 use crate::resolve;
 use crate::ssh::{Host, Ssh};
 
@@ -45,28 +45,25 @@ pub fn run(args: &Args) -> Result<ExitCode> {
     // TODO the host's GC may collect between the copy and these roots
     let prepared = roots
         .iter()
-        .map(|root| (*root, host_nix.prepared_root(root)))
+        .map(|root| host_nix.prepared_root(root))
         .collect::<Vec<_>>();
-    let out_link = args.out_link.as_ref().map(|link| {
-        // the parser allows it for one installable only
-        (programs[0].store_path.as_str(), link.clone())
-    });
-    let add_roots = prepared
+    let add_roots = roots
         .iter()
-        .chain(&out_link)
-        .map(|(store_path, link)| host_nix.add_root_command(store_path, link))
+        .zip(&prepared)
+        .map(|(root, link)| host_nix.add_root_command(root, link))
+        // the parser allows `--out-link` for one installable only
+        .chain(
+            args.out_link
+                .iter()
+                .map(|link| host_nix.add_root_command(&programs[0].store_path, link)),
+        )
         .collect::<Vec<_>>();
     ssh.run(&add_roots.join(" && "))?;
     if args.no_exec {
         return Ok(ExitCode::SUCCESS);
     }
 
-    let setuid_helper = if args.host_setuid {
-        host_nix.install_setuid_helper(&ssh, args.sudo_store)?
-    } else {
-        None
-    };
-    // TODO forward Ctrl-C as SIGINT to the program if stdin is not a terminal (no `ssh -t`)
+    let helper = host_nix.install_helper(&ssh, args.host_setuid, args.sudo_store)?;
     let store_paths = programs
         .iter()
         .map(|program| program.store_path.as_str())
@@ -77,20 +74,9 @@ pub fn run(args: &Args) -> Result<ExitCode> {
         [vec![program], args.args.clone()].concat()
     });
     let status = ssh
-        .interactive_command(&host_nix.shell_command(
-            &store_paths,
-            &command,
-            setuid_helper.as_ref(),
-        ))
+        .interactive_command(&host_nix.shell_command(&store_paths, &command, &helper, &prepared))
         .status()?;
     info!("program exited with {status}");
-    let prepared_links = prepared
-        .iter()
-        .map(|(_, link)| quote(link))
-        .collect::<Vec<_>>();
-    if let Err(error) = ssh.run(&format!("rm -f {}", prepared_links.join(" "))) {
-        warn!("keeping the GC roots of the program: {error:#}");
-    }
     // TODO re-raise the signal that killed the program
     Ok(ExitCode::from(status.code().unwrap_or(255) as u8))
 }

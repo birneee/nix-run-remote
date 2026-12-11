@@ -1,4 +1,8 @@
-//! Helper of `nrr --host-setuid`, in four roles:
+//! Helper of `nrr` on the host, in five roles:
+//! - `run <root>... -- <command>...`: runs the command, hangs it up when the ssh connection is lost, then
+//!   removes the GC roots
+//!
+//! For `--host-setuid`:
 //! - `setup <command>...`: mounts this executable over the setuid programs in a user namespace, then runs
 //!   the command, `nix shell`
 //! - forwarder, started as one of those programs: has the server run the real one
@@ -8,6 +12,7 @@
 
 mod forwarder;
 mod request;
+mod run;
 mod running;
 mod server;
 mod setup;
@@ -20,7 +25,7 @@ use std::os::unix::fs::MetadataExt;
 use std::process::{ExitCode, ExitStatus};
 
 use anyhow::{Result, bail};
-use nix::sys::signal::{SigSet, Signal};
+use nix::sys::signal::{SaFlags, SigAction, SigHandler, SigSet, Signal, sigaction};
 
 /// environment variable with the server's socket
 const SOCKET: &str = "NRR_HOST_SETUID_SOCKET";
@@ -44,6 +49,13 @@ fn run() -> Result<ExitCode> {
         return forwarder::forward(executable, &helper);
     }
     let arguments: Vec<OsString> = env::args_os().skip(1).collect();
+    if let Some((role, rest)) = arguments.split_first()
+        && role == "run"
+        && let Some(separator) = rest.iter().position(|argument| argument == "--")
+        && separator + 1 < rest.len()
+    {
+        return run::run(&rest[..separator], &rest[separator + 1..]);
+    }
     match arguments.split_first() {
         Some((role, [store, command @ ..])) if role == "serve" && !command.is_empty() => {
             server::serve(store, command)
@@ -55,7 +67,9 @@ fn run() -> Result<ExitCode> {
             sudo::enter(store_root, command)
         }
         _ => {
-            bail!("usage: nrr-host-setuid serve <store>|setup|enter <store root> <command>...")
+            bail!(
+                "usage: nrr-host-setuid run <root>... --|serve <store>|setup|enter <store root> <command>..."
+            )
         }
     }
 }
@@ -79,4 +93,19 @@ fn exit_code(status: ExitStatus) -> u8 {
         .code()
         .or(status.signal().map(|signal| 128 + signal))
         .unwrap_or(255) as u8
+}
+
+/// Lets the `signals` reach only the command we start, e.g. a terminal's. Handlers, not `SIG_IGN`: they are
+/// reset in the command
+fn leave_to_the_command(signals: &[Signal]) -> Result<()> {
+    extern "C" fn ignore(_: libc::c_int) {}
+    let action = SigAction::new(
+        SigHandler::Handler(ignore),
+        SaFlags::SA_RESTART,
+        SigSet::empty(),
+    );
+    for signal in signals {
+        unsafe { sigaction(*signal, &action) }?;
+    }
+    Ok(())
 }

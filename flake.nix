@@ -29,7 +29,7 @@
               ln -s nix $out/bin/nix-store
             '';
         nixRegistration = "${pkgs.closureInfo { rootPaths = [ nix ]; }}/registration";
-        # helper of `--host-setuid`, embedded in nrr; an own crate, rebuilt only when it changes
+        # helper on the host, embedded in nrr; an own crate, rebuilt only when it changes
         host-setuid = pkgs.pkgsStatic.rustPlatform.buildRustPackage {
           pname = "nrr-host-setuid";
           version = manifest.version;

@@ -1,4 +1,5 @@
-//! `--host-setuid`: the embedded helper of `host-setuid/` runs setuid programs outside of the user namespace
+//! The embedded helper of `host-setuid/`: runs the program, and with `--host-setuid` setuid programs outside
+//! of the user namespace
 
 use anyhow::{Context, Result, bail};
 use log::{debug, info};
@@ -19,10 +20,10 @@ pub fn install(layout: &Layout, shell: &impl Shell) -> Result<String> {
     let helper = format!("{}/{name}", layout.data_dir);
     let path = quote(&helper);
     if shell.shell(&format!("test -x {path}")).status()?.success() {
-        debug!("the setuid helper is installed at '{helper}'");
+        debug!("the helper is installed at '{helper}'");
         return Ok(helper);
     }
-    info!("installing the setuid helper at '{helper}'");
+    info!("installing the helper at '{helper}'");
     // the size check rejects a transfer cut off by a lost connection
     let install = format!(
         "cat > {path}.$$ && test \"$(wc -c < {path}.$$)\" -eq {} && chmod 555 {path}.$$ && mv {path}.$$ {path}",
@@ -30,7 +31,7 @@ pub fn install(layout: &Layout, shell: &impl Shell) -> Result<String> {
     );
     let status = shell.pipe(&install, HELPER)?;
     if !status.success() {
-        bail!("installing the setuid helper at '{helper}' failed with {status}");
+        bail!("installing the helper at '{helper}' failed with {status}");
     }
     Ok(helper)
 }

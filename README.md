@@ -60,6 +60,8 @@ nrr <[user@]host[:port]> <installable>... [-o <path>] [--host-setuid [--sudo-sto
 - `-o, --out-link <path>`: absolute path of a GC root on the host.
 - `--host-setuid`, `--sudo-store`: for `sudo` and other setuid programs, see below.
 
+When `nrr` ends, also when killed, or the connection is lost, the program on the host gets `SIGHUP`.
+
 `RUST_LOG=info` (or `debug`) shows what `nrr` does.
 
 ### sudo
@@ -94,7 +96,6 @@ started without the environment (`env -i sudo`) is not forwarded.
 
 - Builds are local; the host must have the local architecture.
 - Without Nix, local builds need unprivileged user namespaces.
-- If stdin is not a terminal (e.g. piped), Ctrl-C stops `nrr` but not the program on the host.
 - The own store on the host needs unprivileged user namespaces; Ubuntu restricts them with AppArmor
   (`sysctl kernel.apparmor_restrict_unprivileged_userns=0` lifts it).
 - No garbage collection of the own store on the host. Manually:

@@ -15,9 +15,12 @@ pub struct HostNix {
     store: String,
 }
 
-/// The installed helper of `--host-setuid`
-pub struct SetuidHelper {
+/// The installed helper: runs the program, and with `--host-setuid` setuid programs outside of the user
+/// namespace
+pub struct Helper {
     path: String,
+    /// `--host-setuid`
+    host_setuid: bool,
     /// `--sudo-store`
     sudo_store: bool,
 }
@@ -62,40 +65,38 @@ impl HostNix {
         format!("{realise} > /dev/null")
     }
 
-    /// Installs the helper of `--host-setuid`; not needed for the daemon's store, where nothing is mounted
-    pub fn install_setuid_helper(
-        &self,
-        ssh: &Ssh,
-        sudo_store: bool,
-    ) -> Result<Option<SetuidHelper>> {
-        if self.store == "daemon" {
-            return Ok(None);
-        }
-        Ok(Some(SetuidHelper {
+    pub fn install_helper(&self, ssh: &Ssh, host_setuid: bool, sudo_store: bool) -> Result<Helper> {
+        Ok(Helper {
             path: host_setuid::install(&self.layout, ssh)?,
+            // not needed for the daemon's store, where nothing is mounted
+            host_setuid: host_setuid && self.store != "daemon",
             sudo_store,
-        }))
+        })
     }
 
-    /// `nix shell <store paths> --command <command>`; the `setuid_helper` serves and sets up around it: in
-    /// the chroot of `nix shell` it could not create its user namespace
+    /// `nix shell <store paths> --command <command>`, run by the helper, which removes the `prepared` roots
+    /// afterwards. With `--host-setuid`, it also serves and sets up around it: in the chroot of `nix shell` it
+    /// could not create its user namespace
     pub fn shell_command(
         &self,
         store_paths: &[&str],
         command: &[String],
-        setuid_helper: Option<&SetuidHelper>,
+        helper: &Helper,
+        prepared: &[String],
     ) -> String {
         let mut arguments = vec!["shell"];
         arguments.extend(store_paths);
         arguments.push("--command");
         arguments.extend(command.iter().map(String::as_str));
         let shell = self.command("nix", &arguments);
-        let Some(helper) = setuid_helper else {
-            return shell;
-        };
-        let mut around = vec![&helper.path, "serve", &self.store, &helper.path, "setup"];
-        if helper.sudo_store {
-            around.extend(["--sudo-store", &self.layout.store_root]);
+        let mut around = vec![helper.path.as_str(), "run"];
+        around.extend(prepared.iter().map(String::as_str));
+        around.push("--");
+        if helper.host_setuid {
+            around.extend([&helper.path, "serve", &self.store, &helper.path, "setup"]);
+            if helper.sudo_store {
+                around.extend(["--sudo-store", &self.layout.store_root]);
+            }
         }
         let around = around.iter().map(|word| quote(word)).collect::<Vec<_>>();
         format!("{} {shell}", around.join(" "))
@@ -171,16 +172,26 @@ mod tests {
         assert!(!daemon_trusts(&output(1, "")));
     }
 
+    fn helper(host_setuid: bool, sudo_store: bool) -> Helper {
+        Helper {
+            path: "/data/a helper".to_owned(),
+            host_setuid,
+            sudo_store,
+        }
+    }
+
     #[test]
     fn builds_shell_command() {
         assert_eq!(
             host_nix(&format!("local?root={ROOT}")).shell_command(
                 &["/nix/store/x-hello"],
                 &["/nix/store/x-hello/bin/hello".to_owned(), "a b".to_owned()],
-                None
+                &helper(false, false),
+                &["/data/prepared/x-hello".to_owned()]
             ),
             format!(
-                "{ROOT}{NIX_PACKAGE}/bin/nix --extra-experimental-features nix-command \
+                "'/data/a helper' run /data/prepared/x-hello -- \
+                 {ROOT}{NIX_PACKAGE}/bin/nix --extra-experimental-features nix-command \
                  --option substituters '' --store 'local?root={ROOT}' \
                  shell /nix/store/x-hello --command /nix/store/x-hello/bin/hello 'a b'"
             )
@@ -194,10 +205,12 @@ mod tests {
             host_nix("daemon").shell_command(
                 &["/nix/store/x-hello", "/nix/store/y-cowsay"],
                 &command,
-                None
+                &helper(false, false),
+                &[]
             ),
             format!(
-                "{ROOT}{NIX_PACKAGE}/bin/nix --extra-experimental-features nix-command \
+                "'/data/a helper' run -- \
+                 {ROOT}{NIX_PACKAGE}/bin/nix --extra-experimental-features nix-command \
                  --option substituters '' --store daemon \
                  shell /nix/store/x-hello /nix/store/y-cowsay --command sh -c 'hello | cowsay'"
             )
@@ -205,22 +218,19 @@ mod tests {
     }
 
     #[test]
-    fn builds_shell_command_with_the_setuid_helper() {
+    fn builds_shell_command_with_host_setuid() {
         let command = |sudo_store| {
-            let helper = SetuidHelper {
-                path: "/data/a helper".to_owned(),
-                sudo_store,
-            };
             host_nix(&format!("local?root={ROOT}")).shell_command(
                 &["/nix/store/x-sh"],
                 &["sh".to_owned()],
-                Some(&helper),
+                &helper(true, sudo_store),
+                &[],
             )
         };
         // the server gets the store as nix does, for `NIX_REMOTE`
         let expected = |setup: &str| {
             format!(
-                "'/data/a helper' serve 'local?root={ROOT}' '/data/a helper' {setup} \
+                "'/data/a helper' run -- '/data/a helper' serve 'local?root={ROOT}' '/data/a helper' {setup} \
                  {ROOT}{NIX_PACKAGE}/bin/nix --extra-experimental-features nix-command \
                  --option substituters '' --store 'local?root={ROOT}' \
                  shell /nix/store/x-sh --command sh"

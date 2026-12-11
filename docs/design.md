@@ -25,6 +25,13 @@
 - **The host never substitutes** (`--option substituters ''`).
 - **Exit status**: usage error → 2, error before the program → 1, program → its status, lost connection → 255.
 - **Program resolution as `nix run`** (`nix/src/nix/app.cc`); only the outputs in the program's string context are built.
+- **The program ends with the connection**: sshd signals a command only through a pty, which hangs up on a
+  lost connection; without one (`ssh -tt` mixes stderr into stdout and alters binary data), it only closes
+  the pipes. So the embedded helper ([host-setuid/](../host-setuid)) runs the program as `run`, notices the
+  error on its stdout and sends `SIGHUP` to the program and its descendants. `ssh` ends with `nrr`
+  (`PR_SET_PDEATHSIG`), also when `nrr` is killed. No signals are forwarded: `ssh` never sends the
+  protocol's `signal` request, also not through its control master (`PROTOCOL.mux`: "XXX send signals via
+  mux").
 
 ## Stores
 
@@ -86,10 +93,9 @@ flowchart LR
   to mount, and in its chroot (hosts without `/nix`) the kernel refuses to create a user namespace.
 - **The server** runs the program in the forwarder's process group with its stdin, stdout and stderr, so
   `sudo` prompts on the session's terminal. It accepts only connections of its own user and session.
-  It holds the program as a pidfd and stops it if the forwarder's connection closes, the command ends, the
-  server gets `SIGHUP` or `SIGTERM`, or the server's stdout reports an error: without a terminal, sshd
-  closes the pipes on a lost connection instead of sending `SIGHUP`. The forwarder relays the two signals as
-  a byte instead of dying.
+  It holds the program as a pidfd and stops it if the forwarder's connection closes, the command ends, or
+  the server gets `SIGHUP` or `SIGTERM`, also from `run` on a lost connection. The forwarder relays the two
+  signals as a byte instead of dying.
 - Signals go to the program and its descendants, found by their parents in `/proc`. A setuid program that
   sets all its uids to root, like ephx, can't be signalled by us, but ends when its child of our user does.
   Not the forwarder's process group: without job control, it is the server's own.
@@ -107,7 +113,6 @@ flowchart LR
 
 - Build on the host (`--build-store`, [NixOS/nix#5025](https://github.com/NixOS/nix/issues/5025)).
 - Other architectures, `--system`.
-- Ctrl-C forwarding if stdin is not a terminal, re-raised signals.
 - Garbage collection on the host (`min-free`/`max-free`, `--gc`).
 - Copy output files back (`--fetch`).
 - Environment flags as Nix's `MixEnvironment` (`-i`, `-k`, `-s`, `-u`).

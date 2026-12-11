@@ -41,7 +41,10 @@ let
     #include <sys/wait.h>
     #include <unistd.h>
     static int record;
-    static void terminated(int signal) { write(record, "terminated\n", 11); _exit(0); }
+    static void stopped(int signal) {
+      if (signal == SIGHUP) write(record, "hung up\n", 8); else write(record, "terminated\n", 11);
+      _exit(0);
+    }
     int main(int argc, char **argv) {
       uid_t user = getuid();
       record = open(argv[1], O_WRONLY | O_CREAT | O_TRUNC, 0644);
@@ -49,7 +52,8 @@ let
       pid_t child = fork();
       if (child == 0) {
         if (setresuid(user, user, user) != 0) return 1;
-        signal(SIGTERM, terminated);
+        signal(SIGTERM, stopped);
+        signal(SIGHUP, stopped);
         write(record, "started\n", 8);
         for (;;) pause();
       }
@@ -196,8 +200,9 @@ pkgs.testers.runNixOSTest {
         command = f"nrr {hosts[host]['address']} {clients[client_name]['flake']}#{installable} {args} < {stdin}"
         if client_name == "alpine":
             # nspawn's --user cannot resolve users in Alpine; `su -l` resets PATH, which lacks /usr/local/bin
+            # `--as-pid2`: as PID 1, nrr would not get signals without a handler
             command = (
-                "systemd-nspawn --quiet --register=no --console=pipe -D /var/lib/alpine-client --bind-ro=/etc/hosts "
+                "systemd-nspawn --quiet --register=no --console=pipe --as-pid2 -D /var/lib/alpine-client --bind-ro=/etc/hosts "
                 f"/bin/su -l alice -c {shlex.quote('/usr/local/bin/' + command)} < /dev/null"
             )
         return command
@@ -268,6 +273,16 @@ pkgs.testers.runNixOSTest {
             host.succeed(f"readlink {host_info['home']}/hello | grep -- -hello-")
             host.succeed(f"readlink {store}/var/nix/gcroots/auto/* | grep -x {link}")
 
+        with subtest(f"{name}: hangs up the program when nrr is killed"):
+            signals = f"{host_info['user_home']}/signals"
+            hung_up = shlex.quote(f'trap "echo HUP >> {signals}; exit 1" HUP; echo started > {signals}; sleep 60 & wait')
+            for signal in ["TERM", "KILL"]:
+                host.succeed(f"rm -f {host_info['home']}/signals")
+                client.succeed(f"({nrr(host_name, 'bash', f'-- -c {hung_up}')}) > /dev/null 2>&1 &")
+                host.wait_until_succeeds(f"grep -x started {host_info['home']}/signals", timeout=timeout)
+                client.succeed(f"pkill -{signal} -x nrr")
+                host.wait_until_succeeds(f"grep -x HUP {host_info['home']}/signals", timeout=30)
+
         with subtest(f"{name}: roots a prepared program until it runs"):
             prepared = f"{host_info['home']}/.local/share/nix-run-remote/prepared"
             client.succeed(f"{nrr(host_name, 'hello', '--no-exec')} 2>/tmp/stderr", timeout=timeout)
@@ -318,8 +333,8 @@ pkgs.testers.runNixOSTest {
     probe_in_host = f"/var/lib/alpine{probe}"
     probe_command = f"/usr/local/bin/stop-probe {probe}"
 
-    def wait_until_probe_stopped():
-        host.wait_until_succeeds(f"grep -x terminated {probe_in_host}", timeout=30)
+    def wait_until_probe_stopped(record="terminated"):
+        host.wait_until_succeeds(f"grep -xE '{record}' {probe_in_host}", timeout=30)
         host.wait_until_fails("pgrep -f '/usr/local/bin/[s]top-probe'", timeout=30)
 
     with subtest(f"{client_name} -> alpine: a forwarded program is stopped with its forwarder"):
@@ -338,8 +353,8 @@ pkgs.testers.runNixOSTest {
         client.succeed(f"({running}) > /dev/null 2>&1 &")
         host.wait_until_succeeds(f"grep -x started {probe_in_host}", timeout=timeout)
 
-    def wait_until_server_stopped():
-        wait_until_probe_stopped()
+    def wait_until_server_stopped(record="terminated"):
+        wait_until_probe_stopped(record)
         host.wait_until_fails(in_alpine("ls -d /tmp/nrr-host-setuid.*"), timeout=30)
 
     serve = "'[n]rr-host-setuid-[^ ]* serve '"
@@ -351,9 +366,10 @@ pkgs.testers.runNixOSTest {
 
     with subtest(f"{client_name} -> alpine: a forwarded program is stopped when the connection is lost"):
         start_probe()
-        # the multiplexed client running the server; without a terminal, sshd sends no SIGHUP
+        # the multiplexed client running the server; without a terminal, sshd sends no SIGHUP, `run` does
         client.succeed(f"pkill -KILL -f {serve}")
-        wait_until_server_stopped()
+        # `run` hangs up all, the server among them, which may terminate the program first
+        wait_until_server_stopped("hung up|terminated")
 
     with subtest(f"{client_name} -> alpine: the helper of --sudo-store mounts the store without /nix"):
         data = "/home/alice/.local/share"

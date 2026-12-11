@@ -14,15 +14,14 @@ use anyhow::{Context, Result, anyhow, ensure};
 use nix::cmsg_space;
 use nix::errno::Errno;
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
-use nix::sys::signal::{SaFlags, SigAction, SigHandler, SigSet, Signal, sigaction};
-use nix::sys::signalfd::SignalFd;
+use nix::sys::signal::{SigSet, Signal};
 use nix::sys::socket::sockopt::PeerCredentials;
 use nix::sys::socket::{ControlMessageOwned, MsgFlags, getsockopt, recvmsg};
 use nix::unistd::{Pid, getpgid, getsid, getuid, mkdtemp};
 
 use crate::request::Request;
 use crate::running::{self, Running};
-use crate::{SOCKET, exit_code, stopping_signals};
+use crate::{SOCKET, exit_code, leave_to_the_command, stopping_signals};
 
 struct Server {
     /// the store URL nrr uses
@@ -53,7 +52,8 @@ pub fn serve(store: &OsStr, command: &[OsString]) -> Result<ExitCode> {
         let server = server.clone();
         move || server.accept(listener)
     });
-    leave_terminal_signals_to_the_command()?;
+    // Ctrl-C reaches our process group too
+    leave_to_the_command(&[Signal::SIGINT, Signal::SIGQUIT])?;
     let status = with_stopping_signals(Command::new(&command[0]))
         .args(&command[1..])
         .env(SOCKET, &socket)
@@ -74,20 +74,6 @@ fn with_stopping_signals(mut command: Command) -> Command {
     command
 }
 
-/// Ctrl-C reaches our process group too. Handlers, not `SIG_IGN`: they are reset in the programs we start
-fn leave_terminal_signals_to_the_command() -> Result<()> {
-    extern "C" fn ignore(_: libc::c_int) {}
-    let action = SigAction::new(
-        SigHandler::Handler(ignore),
-        SaFlags::SA_RESTART,
-        SigSet::empty(),
-    );
-    for terminal_signal in [Signal::SIGINT, Signal::SIGQUIT] {
-        unsafe { sigaction(terminal_signal, &action) }?;
-    }
-    Ok(())
-}
-
 impl Server {
     fn accept(self: Arc<Self>, listener: UnixListener) {
         for forwarder in listener.incoming() {
@@ -101,13 +87,10 @@ impl Server {
         }
     }
 
-    /// On one of the `signals`, or a lost ssh connection: stops the forwarded programs, removes the socket
-    /// and exits; the command keeps running, as without us
+    /// On one of the `signals`, also `run`'s on a lost connection: stops the forwarded programs, removes the
+    /// socket and exits; the command keeps running, as without us
     fn stop_on(&self, signals: SigSet, directory: &Path) -> ! {
-        let signal = wait_for_stop(signals).unwrap_or_else(|error| {
-            eprintln!("nrr-host-setuid: not noticing a lost connection: {error:#}");
-            signals.wait().unwrap_or(Signal::SIGTERM)
-        });
+        let signal = signals.wait().unwrap_or(Signal::SIGTERM);
         let running = self.running.lock().unwrap().clone();
         running::stop(&running);
         let _ = fs::remove_dir_all(directory);
@@ -172,36 +155,6 @@ impl Server {
         // the forwarder may be gone
         let _ = forwarder.write_all(&[status]);
         Ok(())
-    }
-}
-
-/// Waits for one of the blocked `signals`, or a lost ssh connection, which counts as `SIGHUP`. With a
-/// terminal, sshd sends `SIGHUP`; without, it only closes the pipe of our stdout, which `poll` then reports
-/// as an error. A file never does.
-fn wait_for_stop(signals: SigSet) -> Result<Signal> {
-    let signal_fd = SignalFd::new(&signals)?;
-    let stdout = io::stdout();
-    let mut ready = [
-        PollFd::new(signal_fd.as_fd(), PollFlags::POLLIN),
-        PollFd::new(stdout.as_fd(), PollFlags::empty()),
-    ];
-    loop {
-        match poll(&mut ready, PollTimeout::NONE) {
-            Err(Errno::EINTR) => continue,
-            result => result?,
-        };
-        let [signal, output] = ready
-            .each_ref()
-            .map(|fd| fd.revents().unwrap_or(PollFlags::empty()));
-        if signal.contains(PollFlags::POLLIN)
-            && let Some(info) = signal_fd.read_signal()?
-        {
-            return Ok(Signal::try_from(info.ssi_signo as i32)?);
-        }
-        ensure!(!output.contains(PollFlags::POLLNVAL), "stdout is closed");
-        if output.intersects(PollFlags::POLLERR | PollFlags::POLLHUP) {
-            return Ok(Signal::SIGHUP);
-        }
     }
 }
 

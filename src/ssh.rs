@@ -1,8 +1,11 @@
-use std::io::IsTerminal;
+use std::io::{self, IsTerminal};
+use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 
 use anyhow::{Result, bail};
 use log::debug;
+use nix::sys::prctl::set_pdeathsig;
+use nix::sys::signal::Signal;
 use tempfile::TempDir;
 
 use crate::nix::{LAYOUT_PROBE, Layout, Shell, quote};
@@ -47,9 +50,15 @@ impl Ssh {
         command
     }
 
-    /// `command` for an interactive program: with our stdin, and a terminal if stdin is one
+    /// `command` for an interactive program: with our stdin, and a terminal if stdin is one. ssh ends with
+    /// nrr, also when nrr is killed, so that the program on the host is hung up
     pub fn interactive_command(&self, remote_command: &str) -> Command {
-        self.ssh(std::io::stdin().is_terminal(), remote_command)
+        let mut command = self.ssh(io::stdin().is_terminal(), remote_command);
+        // prctl is async-signal-safe
+        unsafe {
+            command.pre_exec(|| set_pdeathsig(Signal::SIGTERM).map_err(io::Error::from));
+        }
+        command
     }
 
     fn ssh(&self, terminal: bool, remote_command: &str) -> Command {
