@@ -46,7 +46,8 @@ Files on a machine without Nix, with the default `XDG_DATA_HOME`:
 ├── nix/root/nix/store/…-nix-static-<version>/bin/{nix,nix-store}   static nix, registered in the own store
 ├── nix/root/nix/store/…                                             copied programs
 ├── nix/root/nix/var/nix/                                            store database, GC roots
-└── nix-run-remote/nix -> /nix/store/…-nix-static-<version>          GC root, marks nix as installed
+├── nix-run-remote/nix -> /nix/store/…-nix-static-<version>          GC root, marks nix as installed
+└── nix-run-remote/prepared/<store path name>                        GC roots of copied programs until they run
 ```
 
 ## Running
@@ -107,7 +108,7 @@ flowchart LR
 - Build on the host (`--build-store`, [NixOS/nix#5025](https://github.com/NixOS/nix/issues/5025)).
 - Other architectures, `--system`.
 - Ctrl-C forwarding if stdin is not a terminal, re-raised signals.
-- Garbage collection on the host (`min-free`/`max-free`, `--gc`), a temporary root until the program runs.
+- Garbage collection on the host (`min-free`/`max-free`, `--gc`).
 - Copy output files back (`--fetch`).
 - Environment flags as Nix's `MixEnvironment` (`-i`, `-k`, `-s`, `-u`).
 - A hint when unprivileged user namespaces are disabled.

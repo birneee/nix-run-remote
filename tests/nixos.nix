@@ -268,6 +268,14 @@ pkgs.testers.runNixOSTest {
             host.succeed(f"readlink {host_info['home']}/hello | grep -- -hello-")
             host.succeed(f"readlink {store}/var/nix/gcroots/auto/* | grep -x {link}")
 
+        with subtest(f"{name}: roots a prepared program until it runs"):
+            prepared = f"{host_info['home']}/.local/share/nix-run-remote/prepared"
+            client.succeed(f"{nrr(host_name, 'hello', '--no-exec')} 2>/tmp/stderr", timeout=timeout)
+            client.fail("grep warning /tmp/stderr")
+            host.succeed(f"readlink {prepared}/*-hello-*")
+            client.succeed(nrr(host_name, "hello"), timeout=timeout)
+            host.succeed(f"test -z \"$(ls -A {prepared})\"")
+
     # own stores are mounted in a user namespace, where setuid programs lose their rights
     with subtest(f"{client_name} -> nixos: --host-setuid runs sudo outside of the user namespace"):
         sudo_program = shlex.quote('sudo id -u && /run/wrappers/bin/sudo cat && sudo sh -c "exit 4"')

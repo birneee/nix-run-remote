@@ -51,6 +51,12 @@ impl HostNix {
         )
     }
 
+    /// GC root keeping a copied store path until it runs; after `--no-exec`, until the next run
+    pub fn prepared_root(&self, store_path: &str) -> String {
+        let name = store_path.rsplit('/').next().unwrap_or(store_path);
+        format!("{}/prepared/{name}", self.layout.data_dir)
+    }
+
     pub fn add_root_command(&self, store_path: &str, link: &str) -> String {
         let realise = self.command("nix-store", &["--realise", store_path, "--add-root", link]);
         format!("{realise} > /dev/null")
