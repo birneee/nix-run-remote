@@ -8,8 +8,8 @@ use crate::nix::LocalNix;
 const RESOLVE_NIX: &str = include_str!("resolve.nix");
 
 pub struct Program {
-    /// absolute path of the executable
-    pub path: String,
+    /// absolute path of the executable; none for a store path, as `nix run` has none
+    pub path: Option<String>,
     /// the store path that contains it
     pub store_path: String,
     /// the built store paths the program needs
@@ -36,9 +36,23 @@ struct ContextElement {
     outputs: Vec<String>,
 }
 
-/// Evaluates the installable and builds exactly the outputs in the string context of its program
+/// A store path as installable, as `nix shell` takes it
+pub fn is_store_path(installable: &str) -> bool {
+    installable.starts_with("/nix/store/")
+}
+
+/// Evaluates the installable and builds exactly the outputs in the string context of its program; a store
+/// path is only realised
 // TODO building on the host
 pub fn build(nix: &LocalNix, installable: &str) -> Result<Program> {
+    if is_store_path(installable) {
+        let roots = realise(nix, &[installable.to_owned()])?;
+        return Ok(Program {
+            path: None,
+            store_path: roots[0].clone(),
+            roots,
+        });
+    }
     let (flake_ref, fragment) = installable.split_once('#').unwrap_or((installable, ""));
     let system = nix.output(&["config", "show", "system"])?;
     let apply = format!(
@@ -61,23 +75,24 @@ pub fn build(nix: &LocalNix, installable: &str) -> Result<Program> {
         .iter()
         .map(|(path, element)| derived_path(path, element))
         .collect::<Vec<_>>();
-    let mut arguments = vec!["build", "--no-link", "--print-out-paths"];
-    arguments.extend(installables.iter().map(String::as_str));
-    let roots = nix
-        .output(&arguments)?
-        .lines()
-        .map(str::to_owned)
-        .collect::<Vec<_>>();
+    let roots = realise(nix, &installables)?;
     let store_path = roots
         .iter()
         .find(|root| program.starts_with(&format!("{root}/")))
         .with_context(|| format!("program '{program}' is not in the Nix store"))?
         .clone();
     Ok(Program {
-        path: program,
+        path: Some(program),
         store_path,
         roots,
     })
+}
+
+/// `nix build`s the installables, returns their store paths
+fn realise(nix: &LocalNix, installables: &[String]) -> Result<Vec<String>> {
+    let mut arguments = vec!["build", "--no-link", "--print-out-paths"];
+    arguments.extend(installables.iter().map(String::as_str));
+    Ok(nix.output(&arguments)?.lines().map(str::to_owned).collect())
 }
 
 /// `nix build` installable of a string context element: only the outputs it needs

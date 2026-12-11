@@ -253,10 +253,10 @@ pkgs.testers.runNixOSTest {
                 # bind mounted in a chroot; the source is relative to the disk, which holds the container
                 assert f"{own_store} /nix/store " in visible and " overlay " not in visible, visible
 
-        with subtest(f"{name}: runs a command with several installables on PATH, and host tools"):
+        with subtest(f"{name}: runs a command with several installables, one a store path, on PATH, and host tools"):
             command = shlex.quote("hello && command -v bash && uname -s")
-            flake = clients[client_name]["flake"]
-            output = client.succeed(nrr(host_name, "hello", f"{flake}#bash -c sh -c {command}"), timeout=timeout)
+            hello = "/nix/store/" + host.succeed(f"basename {store}/store/*-hello-[0-9]*").strip()
+            output = client.succeed(nrr(host_name, "bash", f"{hello} -c sh -c {command}"), timeout=timeout)
             hello, bash, system = output.splitlines()
             assert hello == "Hello, world!" and "-bash-" in bash and system == "Linux", f"output {output!r}"
 

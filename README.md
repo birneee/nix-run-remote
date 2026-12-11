@@ -54,6 +54,8 @@ nrr <[user@]host[:port]> <installable>... [-o <path>] [--host-setuid [--sudo-sto
 - `<host>`: as for ssh; keys, compression etc. come from `~/.ssh/config`.
 - `-c, --command`: run the command, found in `PATH` with every installable's `bin` first, as `nix shell`;
   the host's tools stay usable. Everything after it belongs to the command. `-o` takes one installable.
+  A store path as installable is not evaluated, e.g. built once for several hosts:
+  `p=$(nix build --no-link --print-out-paths .#tool); for h in a b; do nrr $h $p -c tool; done`.
 - `--no-exec`: build and copy only.
 - `-o, --out-link <path>`: absolute path of a GC root on the host.
 - `--host-setuid`, `--sudo-store`: for `sudo` and other setuid programs, see below.

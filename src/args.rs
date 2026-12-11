@@ -1,6 +1,8 @@
 use clap::error::ErrorKind;
 use clap::{CommandFactory, Parser};
 
+use crate::resolve::is_store_path;
+
 /// Run a flake app or package on a remote host, like `nix run`; with `--command`, like `nix shell`
 #[derive(Parser, Debug)]
 #[command(name = "nrr", version)]
@@ -9,7 +11,7 @@ pub struct Args {
     #[arg(value_parser = host)]
     pub host: String,
 
-    /// Flake installables, e.g. `nixpkgs#hello`; several only with `--command`
+    /// Flake installables, e.g. `nixpkgs#hello`; several, or store paths, only with `--command`
     #[arg(required = true)]
     pub installables: Vec<String>,
 
@@ -53,6 +55,19 @@ impl Args {
             return Err(Self::command().error(
                 ErrorKind::TooManyValues,
                 "several installables need '--command'",
+            ));
+        }
+        // only `nix shell` takes store paths
+        if args.command.is_none()
+            && !args.no_exec
+            && args
+                .installables
+                .iter()
+                .any(|installable| is_store_path(installable))
+        {
+            return Err(Self::command().error(
+                ErrorKind::ArgumentConflict,
+                "a store path needs '--command'",
             ));
         }
         if args.installables.len() > 1 && args.out_link.is_some() {
@@ -140,6 +155,15 @@ mod tests {
             "{error}"
         );
         assert!(parse(&["remote", "nixpkgs#hello", "-o", "/r", "-c", "hello"]).is_ok());
+    }
+
+    #[test]
+    fn takes_store_paths_only_with_a_command() {
+        let store_path = "/nix/store/x-hello";
+        let error = parse(&["remote", store_path]).unwrap_err();
+        assert!(error.contains("a store path needs '--command'"), "{error}");
+        assert!(parse(&["remote", store_path, "-c", "hello"]).is_ok());
+        assert!(parse(&["remote", store_path, "--no-exec"]).is_ok());
     }
 
     #[test]

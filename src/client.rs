@@ -24,7 +24,7 @@ pub fn run(args: &Args) -> Result<ExitCode> {
         .map(|installable| {
             info!("evaluating {installable}");
             let program = resolve::build(&local, installable)?;
-            info!("program {}", program.path);
+            info!("store path {}", program.store_path);
             debug!("built {:?}", program.roots);
             Ok(program)
         })
@@ -65,8 +65,9 @@ pub fn run(args: &Args) -> Result<ExitCode> {
         .map(|program| program.store_path.as_str())
         .collect::<Vec<_>>();
     let command = args.command.clone().unwrap_or_else(|| {
-        // the parser allows several installables only with a command
-        [vec![programs[0].path.clone()], args.args.clone()].concat()
+        // the parser allows several installables or a store path only with a command
+        let program = programs[0].path.clone().expect("a program");
+        [vec![program], args.args.clone()].concat()
     });
     let status = ssh
         .interactive_command(&host_nix.shell_command(
